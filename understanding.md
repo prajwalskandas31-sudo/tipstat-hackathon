@@ -71,8 +71,9 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | Practice score through the gateway (offline judge, runs/proxy6) | **73.6 / 100**: questions 88.9, actions 50.7; 0 hallucinated, 0 harmful, 0 rejected |
 | Memory | SQLite on disk; derived links, daily summaries, plan timers, low-importance gate |
 | Demo UI | Next.js in ui/ with demo.py |
-| Docker | built and ran earlier; needs a rebuild after these changes |
-| MEMORY.md, README run section, prompt_history/ | not done |
+| Docker | rebuilt 13:06, builds and answers; checker fails only on missing prompt_history/ |
+| MEMORY.md, README run section | drafted, awaiting my review, not committed |
+| prompt_history/ | not done |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
 `OPENAI_BASE_URL=http://127.0.0.1:8787/v1`, add `--proxy http://127.0.0.1:8787` to the harness.

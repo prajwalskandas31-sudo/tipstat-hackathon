@@ -71,6 +71,9 @@ Log of decisions. **Owner** records who actually made each one:
 | S41 | Summarise everything, rebuilt once every 24 hours, losing no information | fits memory and compute | user |
 | S42 | Uncertain plans kept separately on a timer; after it, confirm once with me, then close or reschedule | avoid stale plans and endless cost | user |
 | S43 | Low-importance facts are hidden unless asked directly | cleanest answers | user |
+| S44 | A22: low-importance facts must speak up when the user asks about them | necessary | user |
+| S45 | A23: links between facts must work across sessions, spending as little as possible | necessary | user |
+| S46 | A24: use the thorough forget (read as: the button does the full audited erase) | better results | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -98,7 +101,9 @@ Log of decisions. **Owner** records who actually made each one:
 | A19 | Weak match: no shared keyword and similarity under 0.2 |
 | A22 | Low importance = one-off items only (never plans, health, identity, work, people); "directly" = shared keyword or similarity of 0.45 |
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
-| A24 | The Forget button erases that memory, its copies and derived facts directly; the UI rejects other hosts |
+| A24 | The UI rejects other hosts (forget behaviour now set by S46) |
+| A26 | The Forget button's model-guided cleanup is limited to related facts (copies, derived, same subject, or naming the same value); typed forget is unrestricted |
+| A25 | S44 done by lowering the similarity needed from 0.45 to 0.25; S45 offers 5 related earlier facts inside the existing extraction call |
 | A21 | Security fixes: only typed text can ask to forget; only offered tools can be called; free text from others cannot replace app records |
 | A20 | Second check: text before a flagged sentence goes to the model; the sentence and what follows are dropped, and the model cannot overrule the pattern |
 

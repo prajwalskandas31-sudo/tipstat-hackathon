@@ -43,7 +43,7 @@ _EMBED_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 _EMBED_CACHE_DIR = _BAKED_MODELS if os.path.isdir(_BAKED_MODELS) else None
 _TODO_PATH = "todo.md"
 _DB_PATH = os.environ.get("MEMORY_DB", "memory.db")
-_DIRECT_SIMILARITY = 0.45  # a low-importance fact surfaces only when asked about this directly
+_DIRECT_SIMILARITY = 0.25  # a low-importance fact surfaces only when asked about this directly
 _CONTRADICTION_PROMPT_AT = 4
 _WEAK_SIMILARITY = 0.2  # below this, with no shared keyword, a fact is not a match
 
@@ -532,6 +532,12 @@ class MemorySystem:
                 + "\nOnly if the user says one is over, cancelled or rescheduled, add "
                   "{\"resolves\": id, \"outcome\": \"done\"|\"cancelled\"|\"rescheduled\", "
                   "\"ends_on\": new date or null}.")
+        earlier = [r for r in self._most_similar(self._all_facts(), text)
+                   if not r["valid_to"] and r["status"] == "active" and not r["low"]][:5]
+        if earlier:
+            extra += ("\n\nEarlier facts: " + "; ".join(
+                f"#{r['id']} {r['subject']} {r['predicate']} {r['value']}"[:100] for r in earlier)
+                + "\nOnly if a NEW item truly follows from one of these, add \"based_on\": [its numbers].")
         ids = {}
         for index, c in enumerate(self._llm_extract(mid, text, context_hint, extra)):
             if isinstance(c, dict) and "resolves" in c:
@@ -545,17 +551,17 @@ class MemorySystem:
             fid = self._gate_and_store(mid, c, source, default_noise, who)
             if fid:
                 ids[index] = (fid, c)
-        self._link_derived(mid, ids, text)
+        self._link_derived(mid, ids, text, {r["id"] for r in earlier})
 
     def _llm_extract(self, mid, text, context_hint, extra=""):
         content = text[:18000]
         if context_hint:
             content = f"({context_hint})\n{content}"
         # Two calls share the 10,000-token message budget.
-        while _estimate_tokens(content) > 4500:
+        while _estimate_tokens(content) > 3500:
             content = content[: int(len(content) * 0.9)]
         self._calls += 1
-        content = f"Today: {self._today():%A %Y-%m-%d}\n{content}{extra[:3500]}"
+        content = f"Today: {self._today():%A %Y-%m-%d}\n{content}{extra[:4500]}"
         out = _llm_json(
             [{"role": "system", "content": _EXTRACT_SYSTEM}, {"role": "user", "content": content}],
             max_tokens=2000,
@@ -665,12 +671,18 @@ class MemorySystem:
         return cur.lastrowid
 
     # ---- derived facts ----------------------------------------------------------
-    def _link_derived(self, mid, ids, text):
+    def _link_derived(self, mid, ids, text, offered):
         for fid, c in ids.values():
-            wanted = c.get("derived_from")
-            if not isinstance(wanted, list):
+            here, before = c.get("derived_from"), c.get("based_on")
+            here = here if isinstance(here, list) else []
+            before = before if isinstance(before, list) else []
+            if not here and not before:
                 continue
-            sources = [ids[i][0] for i in wanted if isinstance(i, int) and i in ids and ids[i][0] != fid]
+            sources = [ids[i][0] for i in here if isinstance(i, int) and i in ids]
+            sources += [i for i in before if isinstance(i, int) and i in offered]
+            # a fact this message just replaced is history, not a live source
+            sources = [i for i in dict.fromkeys(sources) if i != fid and self.db.execute(
+                "SELECT 1 FROM facts WHERE id=? AND valid_to IS NULL", (i,)).fetchone()]
             # authenticity: the quote must really be in the text and every source must exist
             genuine = bool(sources) and _norm(str(c.get("quote"))) in _norm(text)
             if genuine:
@@ -799,11 +811,11 @@ class MemorySystem:
         sims = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) @ q
         return [rows[i] for i in np.argsort(-sims)]
 
-    def _handle_forget(self, mid, text) -> bool:
+    def _handle_forget(self, mid, text, focus=None, allowed=None) -> bool:
         """True if the turn was a forget request (done or still pending), False if it was not."""
         with open(_TODO_PATH, "w", encoding="utf-8") as f:
             f.write(f"# Pending erase\n- [ ] {text}\n")
-        rows = self._most_similar(self._all_facts(), text)
+        rows = self._most_similar(self._all_facts(), focus or text)
         plan = _llm_json(
             [{"role": "system", "content": _FORGET_PLAN_SYSTEM},
              {"role": "user", "content": f"Message: {text[:1000]}\nFacts:\n{self._listing(rows, 18000)}"}],
@@ -816,7 +828,7 @@ class MemorySystem:
             self._clear_todo()
             return False
 
-        by_id = {r["id"]: r for r in rows}
+        by_id = {r["id"]: r for r in rows if allowed is None or r["id"] in allowed}
         delete = {int(i) for i in plan.get("delete") or [] if str(i).isdigit() and int(i) in by_id}
         terms = [str(t).strip() for t in plan.get("terms") or [] if len(str(t).strip()) > 2]
         erased_text = " ".join([text] + [f"{by_id[i]['subject']} {by_id[i]['value']}" for i in delete])
@@ -844,6 +856,8 @@ class MemorySystem:
                 if pattern.search(" ".join(str(r[k] or "") for k in
                                            ("subject", "predicate", "value", "quote", "author")))
             }
+            if allowed is not None:
+                leftovers &= allowed
             self._erase(leftovers)
             delete |= leftovers
         # Audit 2: indirect hints among the facts closest to what was erased.
@@ -859,6 +873,8 @@ class MemorySystem:
                 self._log(mid, "forget", "pending", "audit failed; will retry on the next message")
                 return True
             hints = {int(i) for i in flagged if str(i).isdigit()}
+            if allowed is not None:
+                hints &= allowed
             self._erase(hints)
             delete |= hints
         self._log(mid, "forget", "deleted", "erased and audited", {"count": len(delete)})
@@ -866,7 +882,7 @@ class MemorySystem:
         return True
 
     def forget_fact(self, fid) -> int:
-        """Erase one chosen memory, its copies and what was derived from it. No model involved."""
+        """Erase one chosen memory, its copies, what was derived from it, and audited hints."""
         row = self.db.execute("SELECT * FROM facts WHERE id=?", (fid,)).fetchone()
         if row is None:
             return 0
@@ -878,10 +894,25 @@ class MemorySystem:
             if not more:
                 break
             ids |= more
-        self._erase(ids)
-        self._log(self.now_message_id, "forget", "deleted", "erased by the user", {"count": len(ids)})
+        total = len(self._all_facts())
+        # The model may only touch related facts: same person or thing, or naming the same value.
+        name, value = row["subject"].lower(), (row["value"] or "").lower()
+        related = ids | {
+            r["id"] for r in self._all_facts()
+            if (name not in ("user", "assistant") and r["subject"].lower() == name)
+            or (len(value) > 2 and value in f"{r['subject']} {r['value']} {r['quote']}".lower())
+        }
+        # The request is fixed wording: stored text only ever appears as listed data.
+        self._handle_forget(self.now_message_id,
+                            f"Please forget fact id {fid} and every hint that reveals it.",
+                            focus=f"{row['subject']} {row['predicate']} {row['value']}",
+                            allowed=related)
+        self._erase(ids)  # guaranteed even if the model calls failed
+        self._clear_todo()
+        removed = total - len(self._all_facts())
+        self._log(self.now_message_id, "forget", "deleted", "erased by the user", {"count": removed})
         self.db.commit()
-        return len(ids)
+        return removed
 
     def _erase(self, ids):
         self.db.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in ids])
