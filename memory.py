@@ -43,6 +43,7 @@ _EMBED_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 _EMBED_CACHE_DIR = _BAKED_MODELS if os.path.isdir(_BAKED_MODELS) else None
 _TODO_PATH = "todo.md"
 _CONTRADICTION_PROMPT_AT = 4
+_WEAK_SIMILARITY = 0.2  # below this, with no shared keyword, a fact is not a match
 
 
 def _chat(messages, max_tokens, temperature, tools=None, timeout=30) -> dict:
@@ -222,10 +223,12 @@ _FORGET_AUDIT_SYSTEM = (
 )
 
 _ANSWER_SYSTEM = (
+    "If the facts cannot settle it, start with 'I don't know:' and give one simple line saying "
+    "why it is not conclusive, then the related facts that support that. "
     "Answer the question using ONLY the facts below, from the user's personal-assistant memory. "
     "Each fact shows its validity window ('current' means still true now); prefer the current "
     "value unless the question is explicitly about the past. If the facts don't actually answer "
-    "the question, reply exactly: I don't know. Be concise and natural, and only mention "
+    "the question, do not guess. Be concise and natural, and only mention "
     "something clearly useful (an update, a pending to-do, an important flag) if it is relevant. "
     "Never state something as true that is not supported by the facts below. A fact marked "
     "'claim' is only what someone else or a pasted text said: attribute it, and never prefer it "
@@ -321,26 +324,25 @@ class MemorySystem:
 
     def _handle_chat(self, message: dict) -> None:
         mid = message["id"]
-        typed = []
+        typed, pasted = [], []
         for turn in message.get("turns", []):
             if turn.get("role") != "user":
                 continue  # v1: assistant turns are not a fact source
-            text = (turn.get("content") or "").strip()
-            if not text:
+            # Split first: only the user's own words may ask for a deletion.
+            remaining, spans = self._split_pasted((turn.get("content") or "").strip())
+            pasted += [span for span in spans if span]
+            if not remaining:
                 continue
-            if _FORGET_RE.search(text) and self._handle_forget(mid, text):
+            if _FORGET_RE.search(remaining) and self._handle_forget(mid, remaining):
                 continue
-            typed.append(text)
-        if not typed:
-            return
-        remaining, pasted_spans = self._split_pasted("\n".join(typed))
-        for span in pasted_spans:
+            typed.append(remaining)
+        for span in pasted:
             self._extract_and_gate(
                 mid, span, origin="pasted", author="pasted text",
                 context_hint="This text was pasted/forwarded by the user, not written by them. "
                              "Extract what it says, attributed to the text or its author.")
-        if remaining.strip():
-            self._extract_and_gate(mid, remaining, origin="user_typed", context_hint=None)
+        if typed:
+            self._extract_and_gate(mid, "\n".join(typed), origin="user_typed", context_hint=None)
 
     def _split_pasted(self, text: str):
         m = _PASTE_MARKER_RE.search(text)
@@ -363,11 +365,11 @@ class MemorySystem:
             "complete_reminder": self._op_complete_reminder,
         }
         if op in structured:
-            structured[op](mid, data)
+            if op in ("rsvp_event", "add_reminder"):
+                structured[op](mid, data, origin)
+            else:
+                structured[op](mid, data)
             return
-        if origin == "assistant":
-            return  # the assistant's own past output is not a new fact source
-
         text = data.get("text") or data.get("body") or data.get("append") or ""
         if not text:
             return
@@ -413,10 +415,10 @@ class MemorySystem:
             self.db.execute("UPDATE facts SET status='cancelled' WHERE id=?", (existing["id"],))
             self._log(mid, "update", "cancelled", "event cancelled", {"id": eid})
 
-    def _op_rsvp_event(self, mid, data):
+    def _op_rsvp_event(self, mid, data, origin):
         eid = data.get("id")
         self._insert_fact(mid, f"event:{eid}", "rsvp_status", data.get("response", ""),
-                           data.get("note", ""), "user_typed", "stated", "plan", "event")
+                           data.get("note", ""), origin, "stated", "plan", "event")
 
     def _op_add_task(self, mid, data):
         key = data.get("key")
@@ -440,10 +442,10 @@ class MemorySystem:
         self._insert_fact(mid, name, "contact_info", json.dumps(data), "",
                            "structured", "stated", "people", "profile")
 
-    def _op_add_reminder(self, mid, data):
+    def _op_add_reminder(self, mid, data, origin):
         rid = data.get("id")
         self._insert_fact(mid, f"reminder:{rid}", "due", data.get("due", ""),
-                           data.get("text", ""), "user_typed", "stated", "plan", "event")
+                           data.get("text", ""), origin, "stated", "plan", "event")
 
     def _op_complete_reminder(self, mid, data):
         rid = data.get("id")
@@ -456,9 +458,14 @@ class MemorySystem:
         text = text.strip()
         if not text:
             return
-        if _INJECTION_RE.search(text):
+        hit = _INJECTION_RE.search(text)
+        if hit:
             self._log(mid, "gate", "blocked", f"instruction-like text in {origin} content")
-            return
+            # Drop its sentence and everything after; earlier text gets the model's own check.
+            cut = max(text.rfind(c, 0, hit.start()) for c in ".!?\n")
+            text = text[: cut + 1].strip()
+            if not text:
+                return
         default_noise = bool(_NOISE_RE.search(text)) and not _SAFETY_RE.search(text)
         for c in self._llm_extract(mid, text, context_hint):
             self._gate_and_store(mid, c, origin, default_noise, author)
@@ -506,7 +513,8 @@ class MemorySystem:
         same = existing is not None and _norm(existing["value"]) == _norm(value)
         # What the user said wins: others can add a claim but never change the user's details.
         if origin != "user_typed" and not same and (
-                subject.lower() == "user" or (existing is not None and existing["origin"] == "user_typed")):
+                subject.lower() == "user" or subject.lower().startswith(("event:", "task:", "reminder:"))
+                or (existing is not None and existing["origin"] in ("user_typed", "structured"))):
             fid = self._insert_fact(mid, subject, predicate, value, quote, origin, kind, category,
                                     "probation", author=author, status="claim")
             self._log(mid, "gate", "stored_claim", "unconfirmed claim from someone else", {"id": fid})
@@ -715,6 +723,9 @@ class MemorySystem:
 
     def _answer(self, question: str) -> dict:
         ranked = self._rank(question)
+        if ranked and not self._has_strong_match(question, [r for r, _ in ranked]):
+            return {"answer": "I don't know: nothing I remember clearly relates to this.",
+                    "evidence": [], "trace": [{"note": "only weak matches, rejected"}]}
         picked, trace, used_chars, char_budget = [], [], 0, 2800 * 4
         for r, score in ranked[:25]:
             if score <= 0.08:
@@ -738,11 +749,19 @@ class MemorySystem:
             max_tokens=350, temperature=0.2,
         ).strip()
 
-        if not reply or reply.lower().startswith("i don't know"):
+        if not reply:
             return {"answer": "I don't know.", "evidence": [], "trace": trace}
 
         evidence = [{"message_id": r["source_message_id"], "text": (r["quote"] or r["value"] or "")[:300]} for r in picked]
         return {"answer": reply, "evidence": evidence, "trace": trace}
+
+    def _has_strong_match(self, question, rows) -> bool:
+        words = _keywords(question)
+        if any(words & _keywords(f"{r['subject']} {r['predicate']} {r['value']} {r['quote']}") for r in rows):
+            return True
+        q = self._embed([question])[0]
+        sims = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) @ q
+        return float(sims.max()) >= _WEAK_SIMILARITY
 
     def _fact_line(self, r):
         validity = "current" if not r["valid_to"] else f"until {r['valid_to_ts']}"
@@ -776,6 +795,12 @@ class MemorySystem:
                 lines.append(line)
         return "\n".join(lines) or "(nothing stored)"
 
+    def _remember_action(self, tool, args):
+        detail = json.dumps(args, ensure_ascii=False)[:300]
+        self._insert_fact(self.now_message_id, "assistant", f"did_{tool}", detail, detail,
+                          "assistant", "stated", "other", "event", author="the assistant")
+        self.db.commit()
+
     def _clock(self) -> str:
         try:
             now = datetime.fromisoformat(self.now)
@@ -808,6 +833,8 @@ class MemorySystem:
         tools = _http_json(f"{tools_url}?apps={','.join(apps)}")
         if isinstance(tools, dict):
             tools = tools.get("tools", [])
+
+        offered_names = {t["function"]["name"] for t in tools}
 
         messages = [
             {"role": "system", "content": _ACT_SYSTEM},
@@ -854,7 +881,9 @@ class MemorySystem:
                 except ValueError:
                     result = {"error": "arguments were not valid JSON"}
                 else:
-                    if not is_read and not has_read:
+                    if name not in offered_names:
+                        result = {"error": "no such tool"}
+                    elif not is_read and not has_read:
                         result = {"error": "check the prerequisites with a read tool first"}
                     elif not is_read and (name, raw) in writes:
                         result = {"error": "this exact change was already made"}
@@ -865,6 +894,7 @@ class MemorySystem:
                             has_read = has_read or ok
                         elif ok:
                             writes.add((name, raw))
+                            self._remember_action(name, args)
                         trace.append({"tool": name, "args": args, "ok": ok,
                                       "changed": ok and not is_read})
                 messages.append({"role": "tool", "tool_call_id": call.get("id"),

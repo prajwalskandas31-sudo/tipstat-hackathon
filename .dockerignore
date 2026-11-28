@@ -6,3 +6,5 @@ todo.md
 __pycache__/
 *.pyc
 .venv/
+ui/
+.playwright-mcp/

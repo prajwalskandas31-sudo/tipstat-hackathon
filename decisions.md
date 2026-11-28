@@ -54,6 +54,15 @@ Log of decisions. **Owner** records who actually made each one:
 | S24 | Use the official limits only (replaces the tighter limits in A12, A14, A16) | follow the stated rules | user |
 | S25 | Model-based judge is allowed, only after a good offline result | avoid spending the key early | user |
 | S26 | Submission track: Update (replaces S1's focus for the form) | we score better on it, though it is risky | user |
+| S27 | Reject weak matches; back "I don't know" with a one-line reason and related facts | show why it could not be conclusive | user |
+| S28 | Approved A1, A2, A5, A6, A9, A13, A15, A16; A3 stands (no weights are given in the kit) | reviewed | user |
+| S29 | A4 approved: the first mention is also recorded | nothing is lost before promotion | user |
+| S30 | A7 approved, with flagged content also getting a second check by the model | extra safety | user |
+| S31 | A17 approved: messages the agent sends also build its memory | memory should stay complete | user |
+| S32 | Build `derived_from`, summaries and plan end dates (details to discuss) | all are needed | user |
+| S33 | Start the demo UI now, following my reference images | demo is scored | user |
+| S34 | Commit and push | a build must be on GitHub | user |
+| S35 | Front end in Next.js | my preference | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -78,6 +87,9 @@ Log of decisions. **Owner** records who actually made each one:
 | A16 | `/act`: tool apps picked by keywords; memory block of top matches plus preference, health and plan facts; a read is required before any write; repeat writes blocked; limits of 74 s and 58k tokens |
 | A17 | S19 read as: tools only for lookups and checks; outgoing text only from memory and the request |
 | A18 | If `/act` claims a change but made none, it is challenged once, then replies that it is not sure |
+| A19 | Weak match: no shared keyword and similarity under 0.2 |
+| A21 | Security fixes: only typed text can ask to forget; only offered tools can be called; free text from others cannot replace app records |
+| A20 | Second check: text before a flagged sentence goes to the model; the sentence and what follows are dropped, and the model cannot overrule the pattern |
 
 A11 is replaced by S13, S14 and A13. A8 is replaced by S8, S11, S12 and A15.
 
@@ -85,4 +97,3 @@ A11 is replaced by S13, S14 and A13. A8 is replaced by S8, S11, S12 and A15.
 
 | ID | Question |
 |---|---|
-| D-open-4 | When should recall say "I don't know"? |

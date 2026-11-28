@@ -104,6 +104,13 @@ Test runs: start `python -m harness.proxy --port 8787`, run the server with
 | 7 | Practice misses: the low-salience and routine-exception questions |
 | 8 | Messages with several pasted blocks could exceed 2 model calls |
 
+### Demo UI (added 12:50)
+
+Next.js in `ui/` (chat and `/admin`), calling `demo.py`, which uses the same `MemorySystem`.
+Run `python demo.py`, then `cd ui && npm install && npm run build && npm start`, and open
+http://127.0.0.1:3000. It runs outside Docker. Latest practice score: **63.0 / 100**
+(`runs/proxy5`: questions 77.1, actions 41.9).
+
 ## 7. Before submitting
 
 - **API key in session logs:** `.env` was read and edited in this coding session, so the raw

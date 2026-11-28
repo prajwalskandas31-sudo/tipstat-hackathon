@@ -7,3 +7,6 @@ __pycache__/
 .venv/
 .DS_Store
 hawk-eye-collector*
+node_modules/
+.next/
+.playwright-mcp/
