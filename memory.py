@@ -538,7 +538,11 @@ class MemorySystem:
                 if c.get("resolves") in {r["id"] for r in waiting}:
                     self._resolve_plan(mid, c)
                 continue
-            fid = self._gate_and_store(mid, c, origin, default_noise, author)
+            source, who = origin, author
+            quote = _norm(str(c.get("quote") or c.get("value"))) if isinstance(c, dict) else ""
+            if assistant_said and quote in _norm(assistant_said) and quote not in _norm(text):
+                source, who = "assistant", "the assistant"
+            fid = self._gate_and_store(mid, c, source, default_noise, who)
             if fid:
                 ids[index] = (fid, c)
         self._link_derived(mid, ids, text)
@@ -724,7 +728,7 @@ class MemorySystem:
     # ---- daily upkeep: review flagged facts and rebuild summaries ------------------
     def _daily_upkeep(self, mid):
         today = self._today().isoformat()
-        if self._calls >= 2 or self._meta("upkeep_on") == today:
+        if self._calls >= 2 or self._read_todo() or self._meta("upkeep_on") == today:
             return
         if self._meta("upkeep_on") is None:
             self._set_meta("upkeep_on", today)  # nothing to consolidate on the first day
@@ -949,12 +953,13 @@ class MemorySystem:
             return {"answer": "I don't know.", "evidence": [], "trace": [{"note": "nothing matched"}]}
 
         # an unconfirmed plan is raised once, alongside whatever else was found
-        due = [r for r in self._uncertain() if not r["asked"]][:2]
+        erasing = bool(self._read_todo())
+        due = [] if erasing else [r for r in self._uncertain() if not r["asked"]][:2]
         picked += [r for r in due if r["id"] not in {p["id"] for p in picked}]
         context = "\n".join(self._fact_line(r) for r in picked)
         wanted = {r["id"] for r in picked}
         summaries = [s["text"] for s in self.db.execute("SELECT * FROM summaries").fetchall()
-                     if wanted & set(json.loads(s["source_ids"]))][:3]
+                     if not erasing and wanted & set(json.loads(s["source_ids"]))][:3]
         if summaries:
             context += "\nSummaries:\n" + "\n".join(f"- {s}" for s in summaries)
         self.db.executemany("UPDATE facts SET asked=1 WHERE id=?", [(r["id"],) for r in due])
