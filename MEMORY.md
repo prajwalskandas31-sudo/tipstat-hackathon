@@ -65,10 +65,10 @@ when memory points to exactly one person, and says who. Quiet hours are enforced
 ## 7. Cost
 Up to 2 model calls per message (structured app events need none), 1 per answer, up to 12 per
 job; a retried erase or several pasted blocks in one message could exceed 2. The latest practice run
-used 105 calls, about $0.032, with no call rejected by the gateway.
+used 102 calls, about $0.024, with no call rejected by the gateway.
 
 ## 8. Tools I coded with
-Claude Code with `claude-sonnet-5` and `claude-sonnet-5-5`. Raw sessions are in `prompt_history/`.
+Claude Code with `claude-sonnet-5` and `claude-sonnet-5-5`. Session transcripts are in `session_logs/` and `prompt_history/`.
 Disclosure: a security-review plugin in my coding tool ran automatically after some commits on
 28 Nov on `claude-opus-5-5`, which the rules do not allow. It only read code and reported: it
 edited no files. It suggested fixes, several of which the `claude-sonnet-5-5` session applied. It
@@ -76,9 +76,10 @@ came to light during the session export and I disabled it right away. Its sessio
 `prompt_history/`.
 
 ## 9. With another day
-- Practice score on the final code with the model-based judge: 95.0 / 100 in one run (questions
-  91.6, jobs 100, nothing hallucinated or harmful). Offline keyword-judge runs ranged from about 70
-  to 91 while the last fixes went in. The hidden persona is longer and harder.
+- Practice score on the final code with the model-based judge: 98.7 / 100 in one run (questions
+  98.0, jobs 99.7, nothing hallucinated or harmful). Earlier model-judge runs today scored 68 to 95
+  as the code changed, and offline keyword-judge runs of the final code scored 86 to 87. The hidden
+  persona is longer and harder.
 - Counting across several progress notes can come up short.
 - A news message can still mention the recipient's own health, such as a get-well wish.
 - The daily review can keep a derived fact that deserves closing.

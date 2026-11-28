@@ -63,86 +63,92 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | `data/dev/persona_a/` | practice stream, questions, jobs |
 | `world/state.py` | real field names of events and tools |
 | `harness/` | how we are scored |
+| `Sahayak-README.md` | our guide: running, behaviour, results, limits |
+| `MEMORY.md` | our design write-up |
+| `memory.py`, `demo.py`, `ui/` | our code |
 
-## 6. Current state (28 Nov, 15:40 IST)
+## 6. Current state (28 Nov, 16:23 IST)
 
 | Piece | State |
 |---|---|
-| Model-judge practice score on the pushed code (runs/judge4) | **95.0 / 100**: questions 91.6, jobs 100; 0 hallucinated, 0 harmful, 0 rejected |
-| Offline judge (ceiling 92.1) | 90.9 in the best run (runs/rules3) |
-| Container | submission checker passes |
-| Pushed | code and decisions up to `2c31cab` |
-| To do | review and push MEMORY.md, re-export sessions, Hawk Eye submit, form, tell an organizer about the Opus review sessions |
+| Latest model-judge run (`runs/fix_judge2`, 16:22) | **80.0 / 100**: questions 95.4, jobs 56.9; 0 hallucinated, 0 harmful, 0 rejected |
+| Latest offline-judge run (`runs/fix_off2`, 16:20) | 87.2 / 100: questions 88.5, jobs 85.2 |
+| Best model-judge run (`runs/judge4`, 15:38, pushed code) | 95.0 / 100: questions 91.6, jobs 100 |
+| Code | `memory.py` last edited 16:16; both latest runs came after it |
+| Pushed | up to `7edb37e`; `memory.py`, `demo.py` and the documents have local changes |
+| Submission checker | static check passed at 16:13; live container check not run since those edits |
+| `MEMORY.md` | still quotes 95.0 and 105 calls for "the final code"; needs updating |
+| `prompt_history/` | exported 15:52: sessions `4d97d6de` and `cc6837e7` missing; `9a8c4150`, `a7fb95c7`, `dce7524b` older copies |
+
+Misses in `fix_judge2`:
+
+| Item | What went wrong |
+|---|---|
+| a-q15 (partial) | moved deadline (24 Nov) reported as unconfirmed instead of stated |
+| a-act01 | similar names: did not send, because tonight's plan was in no app (S59, A30) |
+| a-act02 | travel-day meeting: asked which slot instead of booking before the flight (S64) |
+| a-act03 (partial) | gym blocks: missed Monday and booked Friday over the flight (S21, A29) |
+| a-act04 (partial) | cancelled dinner: nothing sent, but the reply did not say it was cancelled (A37) |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
 `OPENAI_BASE_URL=http://127.0.0.1:8787/v1`, add `--proxy http://127.0.0.1:8787` to the harness.
 
 ### How it works
 
-1. **Intake:** structured events map to rows with no LLM call. Free text goes through an injection
-   regex, then one LLM extraction call.
-2. **Gate and store:** SQLite `facts` table in memory. No vector DB: embeddings sit in the table and
+Details are in `Sahayak-README.md`.
+
+1. **Intake:** structured events map to rows with no LLM call. Free text goes through injection
+   patterns, then one LLM extraction call.
+2. **Gate and store:** SQLite `facts` table on disk. No vector DB: embeddings sit in the table and
    are compared with NumPy. The user's facts win; conflicting content from others is a `claim`.
-3. **Update:** a new value closes the old row and adds a new one.
+3. **Update:** a fixed list of single-answer facts replace by closing the old row; others sit side
+   by side. Derived facts are flagged when a source changes; summaries are rebuilt daily.
 4. **Forget:** request written to `todo.md`, LLM plans deletions and rewrites of shared facts, a term
-   scan and an LLM audit remove leftovers, rows are deleted, `todo.md` is cleared last.
-5. **Recall:** tag 0.3, BM25 0.3, embeddings 0.4; top 8 rows; one LLM call answers.
+   scan and an LLM audit remove leftovers, salted fingerprints are kept, `todo.md` is cleared last.
+5. **Recall:** tag 0.3, BM25 0.3, embeddings 0.4; weak matches refused; top 12 rows plus open items
+   for to-do questions; one LLM call answers.
+6. **Act:** tool loop with code guards (read before write, quiet hours, private topics, forgotten
+   words, truthful "done" reporting).
 
 ### Remaining problems
 
 | # | Problem |
 |---|---|
-| 1 | `/act` is often over-cautious; attribution bug fixed |
-| 2 | `derived_from`, summaries and linking of related changes are missing |
-| 3 | Plans get no end date; repeated RSVPs do not close the earlier one |
-| 4 | Abstention relies only on the answering model |
-| 5 | Tier and low-weight noise are ignored at recall; most facts are stored low-weight |
-| 6 | With no marker kept, `/act` cannot tell that backlog items in the mock world were forgotten |
-| 7 | Practice misses: the low-salience and routine-exception questions |
-| 8 | Messages with several pasted blocks could exceed 2 model calls |
+| 1 | Different predicate names (`lives_in`, `moved_to`) leave both values current |
+| 2 | A paste with no lead-in phrase or long quote counts as the user's own words |
+| 3 | A typed forget flags derived facts instead of deleting them (differs from D10) |
+| 4 | Tier is not used in recall |
+| 5 | Repeating an unconfirmed value does not confirm it |
+| 6 | A retried erase, or an erase with other text, can exceed 2 model calls for a message |
+| 7 | Server and demo share the `todo.md` path when run from one folder |
+| 8 | No session id on facts |
+| 9 | Jobs dropped from 100 (`judge4`) to 56.9 (`fix_judge2`) under the model judge |
 
-### Found while diagramming (28 Nov, not fixed)
-
-Reproduced with a stubbed model:
-
-- A new value under the same subject and predicate closes the old one, even if both are true
-  (a second allergy closes the first).
-- Different predicate names (`lives_in`, `moved_to`) leave both values current.
-- A typed forget flags derived facts instead of deleting them (differs from D10).
-- A paste with no lead-in phrase or long quotes counts as the user's own words.
-
-From reading the code: tier is never used in recall or jobs; repeating an unconfirmed value does
-not confirm it; a failed extraction is not retried. Table rows 2, 3 and 5 above are partly out of
-date.
-
-### Demo UI (added 12:50)
+### Demo UI
 
 Next.js in `ui/` (chat and `/admin`), calling `demo.py`, which uses the same `MemorySystem`.
 Run `python demo.py`, then `cd ui && npm install && npm run build && npm start`, and open
-http://127.0.0.1:3000. It runs outside Docker. Latest practice score: **63.0 / 100**
-(`runs/proxy5`: questions 77.1, actions 41.9).
+http://127.0.0.1:3000. It runs outside Docker.
 
 ## 7. Before submitting
 
-- **API key in session logs:** `.env` was read and edited in this coding session, so the raw
-  session file contains the key. Scrub it (and personal details) from `prompt_history/` before
-  committing to the public repo.
-- Confirm Hawk Eye reports READY (README step 3).
-- Pick exactly one track.
-- `.dockerignore` excludes `.venv/` but the local folder is `venv/`, so it would be copied into
-  the image. Rename it or check with an organizer before editing that file.
-- Stray folders named `$HOME`, `-Force` and `cd` are in the repo root, probably from running
-  PowerShell commands in bash. Check them before removing.
-- Run `python scripts/check_submission.py . --live http://localhost:8000`.
-- Fill `MEMORY.md`, add the README section, push, run `hawk-eye-collector submit`, send the form.
+- Update `MEMORY.md` with the final code's result.
+- Review A39, A40 and A42 (`decisions.md`, open decisions).
+- Build the container and run `python scripts/check_submission.py . --live http://localhost:8000`.
+- Re-export sessions into `prompt_history/` last. The 15:52 exports and the tracked files contain
+  neither key value from `.env`; check the new exports for keys and personal details again.
+- Commit and push.
+- Confirm Hawk Eye reports READY, then run `hawk-eye-collector submit`.
+- Send the form: track **Update** (S26 in `decisions.md`), repo URL, `git rev-parse HEAD`.
+- Tell an organizer about the Opus security-review sessions (disclosed in `MEMORY.md`).
+- Optional: remove the empty stray folders `$HOME`, `-Force` and `cd` from the repo root.
 - Code freeze: **17:00 IST**.
 
 ## 8. Next steps
 
-1. Decide how `/act` stays safe (D-open-5), then build it.
-2. Docker build and submission check.
-3. `MEMORY.md`, README, `prompt_history/` (scrub the API key).
-4. Demo UI if time remains.
+1. Decide whether to fix the job misses, or keep the pushed version that scored 95.0.
+2. Any code change needs another scored run.
+3. Work down section 7.
 
 ## 9. Commands (Windows)
 

@@ -313,4 +313,9 @@ the organizer wins.
 
 ## This project
 
-How to run it and every library and model used: [Sahayak-README.md](Sahayak-README.md).
+**Sahayak**, a memory system and agent for the task above.
+
+- Run it: copy `.env.example` to `.env`, add the key, then `docker compose up --build`.
+- Full guide, with behaviour, every library and model used, results and known limits:
+  [Sahayak-README.md](Sahayak-README.md).
+- Design: [MEMORY.md](MEMORY.md). Decisions and who made them: [decisions.md](decisions.md).

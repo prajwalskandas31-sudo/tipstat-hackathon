@@ -9,3 +9,4 @@ __pycache__/
 ui/
 .playwright-mcp/
 *.db
+session_logs/

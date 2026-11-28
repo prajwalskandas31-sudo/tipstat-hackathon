@@ -87,6 +87,7 @@ export default function Admin() {
         <span className="tag red">{offline ? "offline" : "live"}</span>
         <span className="muted">{inc.id ? `message ${inc.id}` : "idle"}</span>
         <span className="grow" />
+        <a href="/admin/evals">Evals and metrics</a>
         <button disabled={busy} onClick={() => { setProbe(null); run("/demo/replay", {}); }}>⇥ Step practice message</button>
         <button disabled={busy} onClick={() => { setProbe(null); run("/demo/reset", {}); }}>Reset</button>
       </header>

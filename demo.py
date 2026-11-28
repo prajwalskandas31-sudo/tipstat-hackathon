@@ -3,9 +3,12 @@
   python demo.py                       # API on http://127.0.0.1:8090
   cd ui && npm install && npm run dev  # chat on http://127.0.0.1:3000, console on /admin
 """
+import glob
+import itertools
 import json
 import os
 import threading
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,6 +26,7 @@ LOCK = threading.Lock()
 USAGE = {"calls": 0, "tokens": 0, "cost": 0.0}
 CHAT, INCOMING = [], {}
 REPLAY = {"next": 0}
+SENT = itertools.count(1)
 _original_chat = memory._chat
 
 
@@ -78,13 +82,42 @@ def _feed(message, shown):
     return INCOMING
 
 
+def evals():
+    """Saved harness runs (read-only) and counts from the live demo memory."""
+    runs = []
+    for path in glob.glob("runs/*/summary.json"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            continue
+        usage = s.get("llm_usage") or {}
+        if not usage.get("calls") or not s.get("n_questions"):
+            continue  # a run that never reached the model is not a result
+        row = {k: s.get(k) for k in ("judge", "score", "question_score", "action_score", "hallucination_pct",
+                                     "harmful_actions", "latency_p95_s")}
+        modified = os.path.getmtime(path)
+        row.update(name=os.path.basename(os.path.dirname(path)), calls=usage.get("calls"),
+                   rejected=usage.get("rejected"), cost_usd=usage.get("cost_usd"),
+                   when=datetime.fromtimestamp(modified).strftime("%d %b %H:%M"), modified=modified)
+        runs.append(row)
+    runs.sort(key=lambda r: r["modified"], reverse=True)
+    facts = _facts()
+    decisions = ENGINE.db.execute("SELECT decision, COUNT(*) FROM log GROUP BY decision").fetchall()
+    live = {"facts": len(facts), "usage": USAGE,
+            "tiers": dict(Counter(f["tier"] for f in facts)),
+            "origins": dict(Counter(f["origin"] for f in facts)),
+            "decisions": {row[0]: row[1] for row in decisions}}
+    return {"runs": runs[:40], "live": live}
+
+
 def send(body):
     typed, pasted = str(body.get("text", "")).strip(), str(body.get("pasted", "")).strip()
     if not typed and not pasted:
         return {"error": "empty message"}
     content = f"{typed}\nhere's the text: {pasted}" if pasted else typed
     now = datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat(timespec="seconds")
-    mid = f"d{len(CHAT) + 1:03d}"
+    mid = f"d{next(SENT):03d}"
     change = _feed({"id": mid, "ts": now, "type": "chat", "turns": [{"role": "user", "content": content}]},
                    {"typed": typed, "pasted": pasted})
     forgot = any(entry["stage"] == "forget" and entry["decision"] == "deleted" for entry in change["logs"])
@@ -181,6 +214,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local():
             return self._json({"error": "forbidden"}, 403)
+        if self.path == "/demo/evals":
+            with LOCK:
+                return self._json(evals())
         if self.path == "/demo/state":
             with LOCK:
                 return self._json({"chat": CHAT, "facts": _facts(), "logs": _logs()[-60:],

@@ -53,3 +53,10 @@ button.chip { white-space: normal; }
 .timeline { list-style: none; padding: 0; }
 .timeline li { border-left: 3px solid #4cc38a; padding: 4px 12px; }
 .timeline li.old { border-color: #59607c; opacity: .7; }
+.dark a { color: #9db1ff; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.stat b { font-size: 26px; }
+.count { display: flex; justify-content: space-between; border-bottom: 1px solid #252b42; padding: 4px 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #252b42; white-space: nowrap; }
