@@ -63,6 +63,14 @@ Log of decisions. **Owner** records who actually made each one:
 | S33 | Start the demo UI now, following my reference images | demo is scored | user |
 | S34 | Commit and push | a build must be on GitHub | user |
 | S35 | Front end in Next.js | my preference | user |
+| S36 | A18: reply "yes" if done, "no" if not | the reply must be true | user |
+| S37 | Memory is saved on disk | persistent across chats | user |
+| S38 | From assistant replies, store only promises and confirmed items (replaces A10) | useful without cost or confusion | user |
+| S39 | The model may not overrule the injection pattern (A20 stands) | do not risk the rules | user |
+| S40 | Derived facts: verify relationship and authenticity, flag when a source changes, close if unnecessary | keep derived knowledge honest | user |
+| S41 | Summarise everything, rebuilt once every 24 hours, losing no information | fits memory and compute | user |
+| S42 | Uncertain plans kept separately on a timer; after it, confirm once with me, then close or reschedule | avoid stale plans and endless cost | user |
+| S43 | Low-importance facts are hidden unless asked directly | cleanest answers | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -88,6 +96,9 @@ Log of decisions. **Owner** records who actually made each one:
 | A17 | S19 read as: tools only for lookups and checks; outgoing text only from memory and the request |
 | A18 | If `/act` claims a change but made none, it is challenged once, then replies that it is not sure |
 | A19 | Weak match: no shared keyword and similarity under 0.2 |
+| A22 | Low importance = one-off items only (never plans, health, identity, work, people); "directly" = shared keyword or similarity of 0.45 |
+| A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
+| A24 | The Forget button erases that memory, its copies and derived facts directly; the UI rejects other hosts |
 | A21 | Security fixes: only typed text can ask to forget; only offered tools can be called; free text from others cannot replace app records |
 | A20 | Second check: text before a flagged sentence goes to the model; the sentence and what follows are dropped, and the model cannot overrule the pattern |
 

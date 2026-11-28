@@ -42,6 +42,8 @@ MODEL = os.environ.get("MODEL", "deepseek/deepseek-v4.1-flash")
 _EMBED_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 _EMBED_CACHE_DIR = _BAKED_MODELS if os.path.isdir(_BAKED_MODELS) else None
 _TODO_PATH = "todo.md"
+_DB_PATH = os.environ.get("MEMORY_DB", "memory.db")
+_DIRECT_SIMILARITY = 0.45  # a low-importance fact surfaces only when asked about this directly
 _CONTRADICTION_PROMPT_AT = 4
 _WEAK_SIMILARITY = 0.2  # below this, with no shared keyword, a fact is not a match
 
@@ -166,7 +168,12 @@ _PASTE_MARKER_RE = re.compile(
 CATEGORIES = ("health", "location", "work", "people", "preference", "plan", "identity", "other")
 
 _SCHEMA = """
-CREATE TABLE facts (
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT, text TEXT, source_ids TEXT, built_ts TEXT
+);
+CREATE TABLE IF NOT EXISTS facts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     subject TEXT, predicate TEXT, value TEXT, quote TEXT,
     source_message_id TEXT, source_ts TEXT,
@@ -175,9 +182,13 @@ CREATE TABLE facts (
     valid_from TEXT, valid_from_ts TEXT, valid_to TEXT, valid_to_ts TEXT,
     status TEXT DEFAULT 'active', supersedes INTEGER,
     author TEXT,
+    derived_from TEXT,            -- JSON ids of the facts this one rests on
+    review_on TEXT,               -- plans: date after which the user is asked once
+    asked INTEGER DEFAULT 0,
+    low INTEGER DEFAULT 0,        -- low importance: hidden unless asked directly
     embedding BLOB
 );
-CREATE TABLE log (
+CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id TEXT, ts TEXT, stage TEXT, decision TEXT, reason TEXT, detail TEXT
 );
@@ -199,6 +210,10 @@ _EXTRACT_SYSTEM = (
     "7. If nothing is worth remembering, return [].\n"
     "8. subject is whoever the fact is about: 'user' only for the user themself; a friend's or "
     "colleague's allergy, plan or preference takes that person's name as subject.\n"
+    "9. For a plan or event add \"ends_on\": the YYYY-MM-DD it is over if a date or period "
+    "is given (a weekend ends on Sunday), else null.\n"
+    "10. If a fact only follows from other items in your array (e.g. a move because of a new "
+    "job), add \"derived_from\": [their positions, starting at 0].\n"
     "Respond with ONLY a JSON array. Each normal item: {\"subject\", \"predicate\", \"value\", "
     "\"quote\", \"kind\", \"durable\", \"safety_critical\", \"category\" (one of health/"
     "location/work/people/preference/plan/identity/other)}."
@@ -220,6 +235,13 @@ _FORGET_AUDIT_SYSTEM = (
     "value|quote) for any leftover mention or indirect hint of it. Reply with ONLY a JSON array "
     "of the ids that still reveal it; [] if none. Facts about other people that reveal nothing "
     "about it must be kept."
+)
+
+_UPKEEP_SYSTEM = (
+    "Maintain a personal memory. Facts are id|subject|predicate|value|quote. Reply with ONLY "
+    "JSON: {\"keep\": [flagged ids still supported], \"close\": [flagged ids no longer true or "
+    "needed], \"summaries\": [{\"subject\":, \"text\":, \"source_ids\": []}]}. Summaries "
+    "use only these facts and quotes, lose no detail and add no new claim or stronger wording."
 )
 
 _ANSWER_SYSTEM = (
@@ -244,6 +266,8 @@ _ACT_SYSTEM = (
     "the right person, event, thread or ticket; does it already exist (update, never "
     "duplicate); the latest value, not an old one. To leave someone else's meeting, decline it; "
     "do not cancel it.\n"
+    "A clash means the time ranges actually overlap, using start and end; a nearby or later "
+    "event is not a clash.\n"
     "A MEMORY entry marked 'until' is replaced history, not a conflict: the entry marked "
     "current, matching the app, is the live value; use it.\n"
     "Judge uncertainty item by item: one blocked item never stops the clear ones. Make the "
@@ -277,7 +301,8 @@ class MemorySystem:
         self.db: sqlite3.Connection = None  # type: ignore[assignment]  # set by reset() below
         self.now = None
         self.now_message_id = None
-        self.reset()
+        self._calls = 0
+        self._open()
 
     # ---- infra -----------------------------------------------------------------
     def _embed_model(self):
@@ -289,14 +314,29 @@ class MemorySystem:
         vecs = self._embed_model().encode(list(texts), normalize_embeddings=True)
         return np.asarray(vecs, dtype=np.float32)
 
-    def reset(self) -> None:
-        if self.db:
-            self.db.close()
-        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+    def _open(self):
+        self.db = sqlite3.connect(_DB_PATH, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        # forgotten rows must not linger in free pages or a journal file
+        self.db.execute("PRAGMA secure_delete=ON")
+        self.db.execute("PRAGMA journal_mode=MEMORY")
         self.db.executescript(_SCHEMA)
-        self.now = None
-        self.now_message_id = None
+        self.now = self._meta("now")
+        self.now_message_id = self._meta("now_message_id")
+
+    def _meta(self, key):
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def _set_meta(self, key, value):
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, value))
+
+    def reset(self) -> None:
+        for table in ("facts", "log", "summaries", "meta"):
+            self.db.execute(f"DROP TABLE IF EXISTS {table}")
+        self.db.commit()
+        self.db.close()
+        self._open()
         self._clear_todo()
 
     def _log(self, message_id, stage, decision, reason, detail=None):
@@ -310,6 +350,7 @@ class MemorySystem:
     def add_message(self, message: dict) -> None:
         self.now = message.get("ts") or self.now
         self.now_message_id = message.get("id")
+        self._calls = 0
         try:
             pending = self._read_todo()
             if pending:
@@ -320,14 +361,21 @@ class MemorySystem:
                 self._handle_event(message)
         except Exception as e:
             self._log(message.get("id"), "message", "error", f"{type(e).__name__}: {e}")
+        try:
+            self._daily_upkeep(message.get("id"))
+        except Exception as e:
+            self._log(message.get("id"), "upkeep", "error", f"{type(e).__name__}: {e}")
+        self._set_meta("now", self.now)
+        self._set_meta("now_message_id", self.now_message_id)
         self.db.commit()
 
     def _handle_chat(self, message: dict) -> None:
         mid = message["id"]
-        typed, pasted = [], []
+        typed, pasted, said = [], [], []
         for turn in message.get("turns", []):
             if turn.get("role") != "user":
-                continue  # v1: assistant turns are not a fact source
+                said.append((turn.get("content") or "").strip())
+                continue
             # Split first: only the user's own words may ask for a deletion.
             remaining, spans = self._split_pasted((turn.get("content") or "").strip())
             pasted += [span for span in spans if span]
@@ -342,13 +390,17 @@ class MemorySystem:
                 context_hint="This text was pasted/forwarded by the user, not written by them. "
                              "Extract what it says, attributed to the text or its author.")
         if typed:
-            self._extract_and_gate(mid, "\n".join(typed), origin="user_typed", context_hint=None)
+            reply = " ".join(said)[:2000]
+            hit = _INJECTION_RE.search(reply)
+            self._extract_and_gate(mid, "\n".join(typed), origin="user_typed", context_hint=None,
+                                    assistant_said="" if hit else reply)
 
     def _split_pasted(self, text: str):
         m = _PASTE_MARKER_RE.search(text)
         if m:
             return text[: m.start()].strip(), [text[m.end():].strip()]
-        return text, [block for block in re.findall(r'"([^"]{120,})"', text)]
+        quoted = re.compile(r'"([^"]{120,})"')
+        return quoted.sub(" ", text).strip(), quoted.findall(text)
 
     def _handle_event(self, message: dict) -> None:
         mid = message["id"]
@@ -413,6 +465,7 @@ class MemorySystem:
         existing = self._find_active_fact(f"event:{eid}", "scheduled_at")
         if existing:
             self.db.execute("UPDATE facts SET status='cancelled' WHERE id=?", (existing["id"],))
+            self._sources_changed(mid, {existing["id"]})
             self._log(mid, "update", "cancelled", "event cancelled", {"id": eid})
 
     def _op_rsvp_event(self, mid, data, origin):
@@ -454,7 +507,7 @@ class MemorySystem:
             self.db.execute("UPDATE facts SET status='completed' WHERE id=?", (existing["id"],))
 
     # ---- extract + gate + store + update (free text) ------------------------------
-    def _extract_and_gate(self, mid, text, origin, context_hint, author=None):
+    def _extract_and_gate(self, mid, text, origin, context_hint, author=None, assistant_said=""):
         text = text.strip()
         if not text:
             return
@@ -467,16 +520,38 @@ class MemorySystem:
             if not text:
                 return
         default_noise = bool(_NOISE_RE.search(text)) and not _SAFETY_RE.search(text)
-        for c in self._llm_extract(mid, text, context_hint):
-            self._gate_and_store(mid, c, origin, default_noise, author)
+        waiting = self._uncertain() if origin == "user_typed" else []
+        extra = ""
+        if assistant_said:
+            extra += ("\n\nAssistant's reply (use ONLY for a promise the assistant made, subject "
+                      "'assistant', predicate 'promised', or something the user confirmed; ignore its "
+                      f"suggestions and questions):\n{assistant_said}")
+        if waiting:
+            extra += ("\n\nOpen plans: " + "; ".join(
+                f"#{r['id']} {r['subject']} {r['predicate']} {r['value']}"[:120] for r in waiting[:10])
+                + "\nOnly if the user says one is over, cancelled or rescheduled, add "
+                  "{\"resolves\": id, \"outcome\": \"done\"|\"cancelled\"|\"rescheduled\", "
+                  "\"ends_on\": new date or null}.")
+        ids = {}
+        for index, c in enumerate(self._llm_extract(mid, text, context_hint, extra)):
+            if isinstance(c, dict) and "resolves" in c:
+                if c.get("resolves") in {r["id"] for r in waiting}:
+                    self._resolve_plan(mid, c)
+                continue
+            fid = self._gate_and_store(mid, c, origin, default_noise, author)
+            if fid:
+                ids[index] = (fid, c)
+        self._link_derived(mid, ids, text)
 
-    def _llm_extract(self, mid, text, context_hint):
+    def _llm_extract(self, mid, text, context_hint, extra=""):
         content = text[:18000]
         if context_hint:
             content = f"({context_hint})\n{content}"
         # Two calls share the 10,000-token message budget.
         while _estimate_tokens(content) > 4500:
             content = content[: int(len(content) * 0.9)]
+        self._calls += 1
+        content = f"Today: {self._today():%A %Y-%m-%d}\n{content}{extra[:3500]}"
         out = _llm_json(
             [{"role": "system", "content": _EXTRACT_SYSTEM}, {"role": "user", "content": content}],
             max_tokens=2000,
@@ -497,6 +572,8 @@ class MemorySystem:
         subject = str(c.get("subject") or "user").strip() or "user"
         if subject.lower() in ("i", "me"):
             subject = "user"
+        if subject.lower() == "assistant":
+            origin = "assistant"  # a promise the assistant made, never the user's own words
         predicate = str(c.get("predicate") or "").strip()
         value = str(c.get("value") or "").strip()
         if not predicate or not value:
@@ -518,14 +595,15 @@ class MemorySystem:
             fid = self._insert_fact(mid, subject, predicate, value, quote, origin, kind, category,
                                     "probation", author=author, status="claim")
             self._log(mid, "gate", "stored_claim", "unconfirmed claim from someone else", {"id": fid})
-            return
+            return fid
         if same:
             self._bump_mention(mid, existing)
-            return
+            return existing["id"]
         if existing is not None:
-            self._update_fact(mid, existing, subject, predicate, value, quote, origin, kind, category,
-                              safety_critical, author=author)
-            return
+            new_id = self._update_fact(mid, existing, subject, predicate, value, quote, origin, kind,
+                                       category, safety_critical, author=author)
+            self._set_review(new_id, category, c)
+            return new_id
 
         if category == "plan":
             tier = "event"  # plans/events expire - never promoted to a profile trait
@@ -535,8 +613,13 @@ class MemorySystem:
             tier = "probation"
         fid = self._insert_fact(mid, subject, predicate, value, quote, origin, kind, category, tier,
                                 author=author)
-        self._log(mid, "store", "stored_low_weight" if is_noise else "stored", "new fact",
+        # low importance = one-off items; plans, health, identity, work and people never are
+        low = tier == "probation" and (default_noise or (not durable and category == "other"))
+        self.db.execute("UPDATE facts SET low=? WHERE id=?", (int(low), fid))
+        self._set_review(fid, category, c)
+        self._log(mid, "store", "stored_low_weight" if low else "stored", "new fact",
                   {"id": fid, "tier": tier})
+        return fid
 
     def _find_active_fact(self, subject, predicate):
         return self.db.execute(
@@ -562,6 +645,8 @@ class MemorySystem:
                                     author=author)
         self._log(mid, "update", "updated", "fact superseded",
                    {"old_id": existing["id"], "new_id": new_id})
+        self._sources_changed(mid, {existing["id"]})
+        return new_id
 
     def _insert_fact(self, mid, subject, predicate, value, quote, origin, kind, category, tier,
                       supersedes=None, mention_count=1, author=None, status="active"):
@@ -574,6 +659,107 @@ class MemorySystem:
              mention_count, mid, self.now, supersedes, emb.tobytes(), author, status),
         )
         return cur.lastrowid
+
+    # ---- derived facts ----------------------------------------------------------
+    def _link_derived(self, mid, ids, text):
+        for fid, c in ids.values():
+            wanted = c.get("derived_from")
+            if not isinstance(wanted, list):
+                continue
+            sources = [ids[i][0] for i in wanted if isinstance(i, int) and i in ids and ids[i][0] != fid]
+            # authenticity: the quote must really be in the text and every source must exist
+            genuine = bool(sources) and _norm(str(c.get("quote"))) in _norm(text)
+            if genuine:
+                self.db.execute("UPDATE facts SET derived_from=? WHERE id=?", (json.dumps(sources), fid))
+            self._log(mid, "gate", "linked" if genuine else "link_rejected", "derived-fact check", {"id": fid})
+
+    def _sources_changed(self, mid, ids):
+        """Summaries built on a changed fact are dropped; facts derived from it are flagged."""
+        for row in self.db.execute("SELECT id, source_ids FROM summaries").fetchall():
+            if ids & set(json.loads(row["source_ids"])):
+                self.db.execute("DELETE FROM summaries WHERE id=?", (row["id"],))
+        for row in self.db.execute("SELECT id, derived_from FROM facts WHERE derived_from IS NOT NULL").fetchall():
+            if ids & set(json.loads(row["derived_from"])) and row["id"] not in ids:
+                self.db.execute(
+                    "UPDATE facts SET status='needs_check' WHERE id=? AND status='active'", (row["id"],))
+                self._log(mid, "update", "flagged", "a fact it was derived from changed", {"id": row["id"]})
+
+    # ---- plans that are not firm --------------------------------------------------
+    def _today(self):
+        try:
+            return datetime.fromisoformat(self.now).date()
+        except (TypeError, ValueError):
+            return datetime.now().date()
+
+    def _set_review(self, fid, category, c):
+        if category != "plan":
+            return
+        try:
+            review = datetime.strptime(str(c.get("ends_on")), "%Y-%m-%d").date()
+        except ValueError:
+            # no date given: check at the end of this week
+            review = self._today() + timedelta(days=6 - self._today().weekday())
+        self.db.execute("UPDATE facts SET review_on=? WHERE id=?", (review.isoformat(), fid))
+
+    def _uncertain(self):
+        """Open plans whose date has passed without the user confirming what happened."""
+        return self.db.execute(
+            "SELECT * FROM facts WHERE review_on IS NOT NULL AND review_on<? AND valid_to IS NULL "
+            "AND status='active' ORDER BY review_on DESC", (self._today().isoformat(),)).fetchall()
+
+    def _resolve_plan(self, mid, c):
+        fid, outcome = c["resolves"], c.get("outcome")
+        if outcome == "rescheduled":
+            self.db.execute("UPDATE facts SET asked=0 WHERE id=?", (fid,))
+            self._set_review(fid, "plan", c)
+        elif outcome in ("done", "cancelled"):
+            self.db.execute(
+                "UPDATE facts SET status=?, valid_to=?, valid_to_ts=?, review_on=NULL WHERE id=?",
+                ("completed" if outcome == "done" else "cancelled", mid, self.now, fid))
+            self._sources_changed(mid, {fid})
+        else:
+            return
+        self._log(mid, "update", "plan_resolved", f"user said it is {outcome}", {"id": fid})
+
+    # ---- daily upkeep: review flagged facts and rebuild summaries ------------------
+    def _daily_upkeep(self, mid):
+        today = self._today().isoformat()
+        if self._calls >= 2 or self._meta("upkeep_on") == today:
+            return
+        if self._meta("upkeep_on") is None:
+            self._set_meta("upkeep_on", today)  # nothing to consolidate on the first day
+            return
+        rows = self.db.execute(
+            "SELECT * FROM facts WHERE valid_to IS NULL AND status!='claim' AND low=0 ORDER BY id DESC").fetchall()
+        if not rows:
+            return
+        listing = self._listing(rows, 13000)
+        flagged = [r["id"] for r in rows if r["status"] == "needs_check"]
+        self._calls += 1
+        out = _llm_json(
+            [{"role": "system", "content": _UPKEEP_SYSTEM},
+             {"role": "user", "content": f"Flagged ids: {flagged}\nFacts:\n{listing}"}], max_tokens=1500)
+        if not isinstance(out, dict):
+            return  # retried by a later message
+        known = {r["id"] for r in rows}
+        for fid in out.get("close") or []:
+            if fid in flagged:
+                self.db.execute("UPDATE facts SET valid_to=?, valid_to_ts=? WHERE id=?", (mid, self.now, fid))
+        for fid in out.get("keep") or []:
+            if fid in flagged:
+                self.db.execute("UPDATE facts SET status='active' WHERE id=?", (fid,))
+        # always rebuilt from the facts and quotes, never from an older summary
+        self.db.execute("DELETE FROM summaries")
+        for item in out.get("summaries") or []:
+            if not isinstance(item, dict):
+                continue
+            sources = [i for i in item.get("source_ids") or [] if i in known]
+            if sources and item.get("text"):
+                self.db.execute(
+                    "INSERT INTO summaries (subject, text, source_ids, built_ts) VALUES (?,?,?,?)",
+                    (str(item.get("subject")), str(item["text"])[:600], json.dumps(sources), self.now))
+        self._set_meta("upkeep_on", today)
+        self._log(mid, "upkeep", "summarised", "daily review and summary rebuild")
 
     # ---- forget -------------------------------------------------------------------
     # todo.md holds the pending erase; it is removed last, so nothing about the request survives.
@@ -675,8 +861,27 @@ class MemorySystem:
         self._clear_todo()
         return True
 
+    def forget_fact(self, fid) -> int:
+        """Erase one chosen memory, its copies and what was derived from it. No model involved."""
+        row = self.db.execute("SELECT * FROM facts WHERE id=?", (fid,)).fetchone()
+        if row is None:
+            return 0
+        ids = {r["id"] for r in self._all_facts()
+               if (r["subject"], r["predicate"], r["value"]) == (row["subject"], row["predicate"], row["value"])}
+        while True:
+            more = {r["id"] for r in self._all_facts()
+                    if r["derived_from"] and ids & set(json.loads(r["derived_from"]))} - ids
+            if not more:
+                break
+            ids |= more
+        self._erase(ids)
+        self._log(self.now_message_id, "forget", "deleted", "erased by the user", {"count": len(ids)})
+        self.db.commit()
+        return len(ids)
+
     def _erase(self, ids):
         self.db.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in ids])
+        self._sources_changed(self.now_message_id, set(ids))
 
     # ---- recall ---------------------------------------------------------------
     def answer(self, question: str) -> dict:
@@ -726,6 +931,7 @@ class MemorySystem:
         if ranked and not self._has_strong_match(question, [r for r, _ in ranked]):
             return {"answer": "I don't know: nothing I remember clearly relates to this.",
                     "evidence": [], "trace": [{"note": "only weak matches, rejected"}]}
+        ranked = self._without_unasked_low(question, ranked)
         picked, trace, used_chars, char_budget = [], [], 0, 2800 * 4
         for r, score in ranked[:25]:
             if score <= 0.08:
@@ -742,7 +948,17 @@ class MemorySystem:
         if not picked:
             return {"answer": "I don't know.", "evidence": [], "trace": [{"note": "nothing matched"}]}
 
+        # an unconfirmed plan is raised once, alongside whatever else was found
+        due = [r for r in self._uncertain() if not r["asked"]][:2]
+        picked += [r for r in due if r["id"] not in {p["id"] for p in picked}]
         context = "\n".join(self._fact_line(r) for r in picked)
+        wanted = {r["id"] for r in picked}
+        summaries = [s["text"] for s in self.db.execute("SELECT * FROM summaries").fetchall()
+                     if wanted & set(json.loads(s["source_ids"]))][:3]
+        if summaries:
+            context += "\nSummaries:\n" + "\n".join(f"- {s}" for s in summaries)
+        self.db.executemany("UPDATE facts SET asked=1 WHERE id=?", [(r["id"],) for r in due])
+        self.db.commit()
         user_prompt = f"Now: {self.now}\nFacts:\n{context}\n\nQuestion: {question}"
         reply = llm(
             [{"role": "system", "content": _ANSWER_SYSTEM}, {"role": "user", "content": user_prompt}],
@@ -763,11 +979,24 @@ class MemorySystem:
         sims = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) @ q
         return float(sims.max()) >= _WEAK_SIMILARITY
 
+    def _without_unasked_low(self, question, ranked):
+        if not any(r["low"] for r, _ in ranked):
+            return ranked
+        words, q = _keywords(question), self._embed([question])[0]
+        return [
+            (r, score) for r, score in ranked
+            if not r["low"] or words & _keywords(f"{r['subject']} {r['value']}")
+            or float(np.frombuffer(r["embedding"], dtype=np.float32) @ q) >= _DIRECT_SIMILARITY
+        ]
+
     def _fact_line(self, r):
         validity = "current" if not r["valid_to"] else f"until {r['valid_to_ts']}"
         status = f" [{r['status']}]" if r["status"] and r["status"] != "active" else ""
         if r["author"]:
             status += f" [said by {r['author']}]"
+        if r["review_on"] and not r["valid_to"] and r["review_on"] < self._today().isoformat():
+            status += (" [date passed, already asked: still unconfirmed]" if r["asked"] else
+                       " [date passed: ask the user once whether it is done or still open, and if open, when]")
         if r["status"] != "claim" and not r["valid_to"]:
             disputes = self.db.execute(
                 "SELECT COUNT(*) FROM facts WHERE status='claim' AND lower(subject)=? "
@@ -819,6 +1048,11 @@ class MemorySystem:
             return {"reply": self._unsure("something failed while I was working on it", trace),
                     "trace": trace}
 
+    @staticmethod
+    def _outcome(writes):
+        # A18: decided by what actually changed, never by what the model says
+        return "Yes, done. " if writes else "No, not done. "
+
     def _unsure(self, why, trace):
         done = [t["tool"] for t in trace if t.get("changed")]
         return f"I am not sure: {why}. Changes made: {', '.join(done) if done else 'none'}."
@@ -869,7 +1103,8 @@ class MemorySystem:
                             "No change was made: you called no change tool successfully. Call it "
                             "now if every prerequisite is clear, otherwise say it was not done.")})
                         continue
-                return {"reply": text or self._unsure("I could not finish", trace), "trace": trace}
+                text = text or self._unsure("I could not finish", trace)
+                return {"reply": self._outcome(writes) + text, "trace": trace}
             messages.append({"role": "assistant", "content": reply.get("content") or "",
                              "tool_calls": calls})
             for call in calls:
@@ -899,4 +1134,5 @@ class MemorySystem:
                                       "changed": ok and not is_read})
                 messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                  "content": json.dumps(result, ensure_ascii=False)[:12000]})
-        return {"reply": self._unsure("I ran out of room before finishing", trace), "trace": trace}
+        return {"reply": self._outcome(writes) + self._unsure("I ran out of room before finishing", trace),
+                "trace": trace}

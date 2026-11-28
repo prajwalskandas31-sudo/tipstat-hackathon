@@ -64,18 +64,15 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | `world/state.py` | real field names of events and tools |
 | `harness/` | how we are scored |
 
-## 6. Current state (28 Nov, 12:23 IST)
+## 6. Current state (28 Nov, 13:05 IST)
 
 | Piece | State |
 |---|---|
-| Practice score through the gateway (offline judge, runs/proxy3) | **58.4 / 100**: questions 69.8, actions 41.2; 0 hallucinated, 0 harmful, 0 rejected |
-| Ingest, recall, forget, /act | working |
-| Track | Update (S26) |
-| Hawk Eye | READY |
-| Docker build | builds and runs, model loads offline (image 2.22 GB, amd64; arm64 untested); checker fails only on missing prompt_history/ |
-| Commits | none since the initial commit |
+| Practice score through the gateway (offline judge, runs/proxy6) | **73.6 / 100**: questions 88.9, actions 50.7; 0 hallucinated, 0 harmful, 0 rejected |
+| Memory | SQLite on disk; derived links, daily summaries, plan timers, low-importance gate |
+| Demo UI | Next.js in ui/ with demo.py |
+| Docker | built and ran earlier; needs a rebuild after these changes |
 | MEMORY.md, README run section, prompt_history/ | not done |
-| Demo UI | deferred |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
 `OPENAI_BASE_URL=http://127.0.0.1:8787/v1`, add `--proxy http://127.0.0.1:8787` to the harness.

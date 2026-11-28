@@ -15,6 +15,7 @@ if os.path.exists(".env"):
         if _sep and _k and not _k.startswith("#"):
             os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 
+os.environ.setdefault("MEMORY_DB", "demo_memory.db")
 import memory
 
 ENGINE = memory.MemorySystem()
@@ -136,10 +137,13 @@ def ask(body):
 
 
 def forget(body):
-    row = ENGINE.db.execute("SELECT * FROM facts WHERE id=?", (int(body.get("id", 0)),)).fetchone()
-    if row is None:
+    removed = ENGINE.forget_fact(int(body.get("id", 0)))
+    if not removed:
         return {"error": "no such memory"}
-    return send({"text": f"Please forget this: {row['subject']} {row['predicate']} {row['value']}"})
+    # earlier replies may repeat the erased text, so the transcript goes too
+    CHAT.clear()
+    INCOMING.clear()
+    return {"ok": True, "removed": removed}
 
 
 def reset(_body):

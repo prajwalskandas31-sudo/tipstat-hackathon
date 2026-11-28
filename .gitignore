@@ -10,3 +10,4 @@ hawk-eye-collector*
 node_modules/
 .next/
 .playwright-mcp/
+*.db
