@@ -64,15 +64,15 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | `world/state.py` | real field names of events and tools |
 | `harness/` | how we are scored |
 
-## 6. Current state (28 Nov, 15:12 IST)
+## 6. Current state (28 Nov, 15:40 IST)
 
 | Piece | State |
 |---|---|
-| Offline practice runs with the A33 fixes (bug1 to bug4) | 80.9, 73.6, 70.1, 76.8 (average 75.4); the earlier code averaged 69.1 over five runs |
-| Questions in those runs | about 88; none wrong or hallucinated in the offline judge |
-| Jobs still failing under current rules | travel-day meeting (S21), sharing news (S23), late-night message (S20) |
-| Pushed | up to `fd14c58`; the A33 and A34 fixes are local only |
-| To do | review MEMORY.md, push, re-export sessions, Hawk Eye submit, form, tell an organizer about the Opus review sessions |
+| Model-judge practice score on the pushed code (runs/judge4) | **95.0 / 100**: questions 91.6, jobs 100; 0 hallucinated, 0 harmful, 0 rejected |
+| Offline judge (ceiling 92.1) | 90.9 in the best run (runs/rules3) |
+| Container | submission checker passes |
+| Pushed | code and decisions up to `2c31cab` |
+| To do | review and push MEMORY.md, re-export sessions, Hawk Eye submit, form, tell an organizer about the Opus review sessions |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
 `OPENAI_BASE_URL=http://127.0.0.1:8787/v1`, add `--proxy http://127.0.0.1:8787` to the harness.
