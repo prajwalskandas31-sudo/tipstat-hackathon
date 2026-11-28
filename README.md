@@ -308,3 +308,9 @@ Leave Hawk Eye running until it says collection has stopped. After the event:
 
 Questions on the day: ask an organizer. If anything here contradicts what an organizer tells you,
 the organizer wins.
+
+---
+
+## This project
+
+How to run it and every library and model used: [Sahayak-README.md](Sahayak-README.md).

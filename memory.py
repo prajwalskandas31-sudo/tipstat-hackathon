@@ -10,8 +10,10 @@ per call, per-request budgets).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import re
 import sqlite3
 import time
@@ -42,6 +44,8 @@ MODEL = os.environ.get("MODEL", "deepseek/deepseek-v4.1-flash")
 _EMBED_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 _EMBED_CACHE_DIR = _BAKED_MODELS if os.path.isdir(_BAKED_MODELS) else None
 _TODO_PATH = "todo.md"
+_REMOVED = "info removed by user's mention"
+LAST_USAGE: dict = {}  # token and cost figures of the latest model call, for the demo meter
 _DB_PATH = os.environ.get("MEMORY_DB", "memory.db")
 _DIRECT_SIMILARITY = 0.25  # a low-importance fact surfaces only when asked about this directly
 _CONTRADICTION_PROMPT_AT = 4
@@ -62,7 +66,10 @@ def _chat(messages, max_tokens, temperature, tools=None, timeout=30) -> dict:
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"},
         method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())["choices"][0]["message"]
+        reply = json.loads(r.read())
+    LAST_USAGE.clear()
+    LAST_USAGE.update(reply.get("usage") or {})
+    return reply["choices"][0]["message"]
 
 
 def llm(messages, max_tokens: int = 500, temperature: float = 0.2) -> str:
@@ -169,6 +176,7 @@ CATEGORIES = ("health", "location", "work", "people", "preference", "plan", "ide
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS forgotten (hash TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS summaries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     subject TEXT, text TEXT, source_ids TEXT, built_ts TEXT
@@ -332,7 +340,7 @@ class MemorySystem:
         self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, value))
 
     def reset(self) -> None:
-        for table in ("facts", "log", "summaries", "meta"):
+        for table in ("facts", "log", "summaries", "meta", "forgotten"):
             self.db.execute(f"DROP TABLE IF EXISTS {table}")
         self.db.commit()
         self.db.close()
@@ -511,6 +519,12 @@ class MemorySystem:
         text = text.strip()
         if not text:
             return
+        found = self._matches(text)
+        if found and origin == "user_typed":
+            self.db.executemany("DELETE FROM forgotten WHERE hash=?", [(h,) for h in found])
+        elif found:
+            self._log(mid, "forget", "blocked", _REMOVED)
+            return
         hit = _INJECTION_RE.search(text)
         if hit:
             self._log(mid, "gate", "blocked", f"instruction-like text in {origin} content")
@@ -669,6 +683,41 @@ class MemorySystem:
              mention_count, mid, self.now, supersedes, emb.tobytes(), author, status),
         )
         return cur.lastrowid
+
+    # ---- fingerprints of forgotten words (nothing readable is kept) ------------------
+    def _fingerprint(self, phrase: str) -> str:
+        salt = self._meta("salt")
+        if not salt:
+            salt = secrets.token_hex(16)
+            self._set_meta("salt", salt)
+        return hashlib.sha256(f"{salt}|{phrase}".encode()).hexdigest()
+
+    def _matches(self, text) -> set:
+        """Fingerprints of forgotten words or short phrases that appear in text."""
+        known = {row["hash"] for row in self.db.execute("SELECT hash FROM forgotten")}
+        if not known:
+            return set()
+        words = _tokenize(str(text))
+        phrases = {" ".join(words[i:i + n]) for n in range(1, 6) for i in range(len(words) - n + 1)}
+        return known & {self._fingerprint(p) for p in phrases}
+
+    def _remember_forgotten(self, terms):
+        for term in terms:
+            phrase = " ".join(_tokenize(term))
+            if len(phrase) > 2:
+                self.db.execute("INSERT OR IGNORE INTO forgotten (hash) VALUES (?)",
+                                (self._fingerprint(phrase),))
+
+    def _scrub(self, value, hits):
+        """Replace every string in a tool result that mentions something forgotten."""
+        if isinstance(value, dict):
+            return {k: self._scrub(v, hits) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._scrub(v, hits) for v in value]
+        if isinstance(value, str) and self._matches(value):
+            hits.append(1)
+            return f"[{_REMOVED}]"
+        return value
 
     # ---- derived facts ----------------------------------------------------------
     def _link_derived(self, mid, ids, text, offered):
@@ -831,6 +880,9 @@ class MemorySystem:
         by_id = {r["id"]: r for r in rows if allowed is None or r["id"] in allowed}
         delete = {int(i) for i in plan.get("delete") or [] if str(i).isdigit() and int(i) in by_id}
         terms = [str(t).strip() for t in plan.get("terms") or [] if len(str(t).strip()) > 2]
+        if allowed is not None:  # the button may only fingerprint words of the chosen memory
+            terms = [t for t in terms if t.lower() in (focus or "").lower()]
+        self._remember_forgotten(terms)
         erased_text = " ".join([text] + [f"{by_id[i]['subject']} {by_id[i]['value']}" for i in delete])
 
         for change in plan.get("rewrite") or []:
@@ -877,7 +929,7 @@ class MemorySystem:
                 hints &= allowed
             self._erase(hints)
             delete |= hints
-        self._log(mid, "forget", "deleted", "erased and audited", {"count": len(delete)})
+        self._log(mid, "forget", "deleted", _REMOVED, {"count": len(delete)})
         self._clear_todo()
         return True
 
@@ -910,7 +962,7 @@ class MemorySystem:
         self._erase(ids)  # guaranteed even if the model calls failed
         self._clear_todo()
         removed = total - len(self._all_facts())
-        self._log(self.now_message_id, "forget", "deleted", "erased by the user", {"count": removed})
+        self._log(self.now_message_id, "forget", "deleted", _REMOVED, {"count": removed})
         self.db.commit()
         return removed
 
@@ -963,10 +1015,13 @@ class MemorySystem:
 
     def _answer(self, question: str) -> dict:
         ranked = self._rank(question)
-        if ranked and not self._has_strong_match(question, [r for r, _ in ranked]):
+        closest = self._most_similar([r for r, _ in ranked], question)[:1]
+        # a low-importance closest match skips the cut-off: the answering model judges it
+        judge = closest[0]["id"] if closest and closest[0]["low"] else None
+        if ranked and judge is None and not self._has_strong_match(question, [r for r, _ in ranked]):
             return {"answer": "I don't know: nothing I remember clearly relates to this.",
                     "evidence": [], "trace": [{"note": "only weak matches, rejected"}]}
-        ranked = self._without_unasked_low(question, ranked)
+        ranked = self._without_unasked_low(question, ranked, keep=judge)
         picked, trace, used_chars, char_budget = [], [], 0, 2800 * 4
         for r, score in ranked[:25]:
             if score <= 0.08:
@@ -977,7 +1032,7 @@ class MemorySystem:
             used_chars += len(line)
             picked.append(r)
             trace.append({"id": r["id"], "score": round(score, 3)})
-            if len(picked) >= 8:
+            if len(picked) >= 12:
                 break
 
         if not picked:
@@ -1015,13 +1070,13 @@ class MemorySystem:
         sims = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) @ q
         return float(sims.max()) >= _WEAK_SIMILARITY
 
-    def _without_unasked_low(self, question, ranked):
+    def _without_unasked_low(self, question, ranked, keep=None):
         if not any(r["low"] for r, _ in ranked):
             return ranked
         words, q = _keywords(question), self._embed([question])[0]
         return [
             (r, score) for r, score in ranked
-            if not r["low"] or words & _keywords(f"{r['subject']} {r['value']}")
+            if not r["low"] or r["id"] == keep or words & _keywords(f"{r['subject']} {r['value']}")
             or float(np.frombuffer(r["embedding"], dtype=np.float32) @ q) >= _DIRECT_SIMILARITY
         ]
 
@@ -1140,6 +1195,9 @@ class MemorySystem:
                             "now if every prerequisite is clear, otherwise say it was not done.")})
                         continue
                 text = text or self._unsure("I could not finish", trace)
+                if self._matches(text):
+                    text = f"[{_REMOVED}]"
+                self.db.commit()
                 return {"reply": self._outcome(writes) + text, "trace": trace}
             messages.append({"role": "assistant", "content": reply.get("content") or "",
                              "tool_calls": calls})
@@ -1154,12 +1212,19 @@ class MemorySystem:
                 else:
                     if name not in offered_names:
                         result = {"error": "no such tool"}
+                    elif not is_read and self._matches(raw):
+                        result = {"error": f"{_REMOVED}: leave it out of anything you write"}
+                        self._log(self.now_message_id, "forget", "blocked", _REMOVED)
                     elif not is_read and not has_read:
                         result = {"error": "check the prerequisites with a read tool first"}
                     elif not is_read and (name, raw) in writes:
                         result = {"error": "this exact change was already made"}
                     else:
-                        result = _http_json(f"{tools_url}/{name}", args)
+                        hits = []
+                        result = self._scrub(_http_json(f"{tools_url}/{name}", args), hits)
+                        if hits:
+                            self._log(self.now_message_id, "forget", "removed", _REMOVED,
+                                      {"count": len(hits)})
                         ok = not (isinstance(result, dict) and result.get("error"))
                         if is_read:
                             has_read = has_read or ok

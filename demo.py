@@ -20,7 +20,7 @@ import memory
 
 ENGINE = memory.MemorySystem()
 LOCK = threading.Lock()
-USAGE = {"calls": 0, "tokens": 0}
+USAGE = {"calls": 0, "tokens": 0, "cost": 0.0}
 CHAT, INCOMING = [], {}
 REPLAY = {"next": 0}
 _original_chat = memory._chat
@@ -29,7 +29,9 @@ _original_chat = memory._chat
 def _counted_chat(messages, *args, **kwargs):
     USAGE["calls"] += 1
     USAGE["tokens"] += memory._estimate_tokens(messages)
-    return _original_chat(messages, *args, **kwargs)
+    reply = _original_chat(messages, *args, **kwargs)
+    USAGE["cost"] += float(memory.LAST_USAGE.get("cost") or 0)
+    return reply
 
 
 memory._chat = _counted_chat
@@ -151,7 +153,7 @@ def reset(_body):
     CHAT.clear()
     INCOMING.clear()
     REPLAY["next"] = 0
-    USAGE.update(calls=0, tokens=0)
+    USAGE.update(calls=0, tokens=0, cost=0.0)
     return {"ok": True}
 
 

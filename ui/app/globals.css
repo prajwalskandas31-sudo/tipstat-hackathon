@@ -46,3 +46,10 @@ button.chip { cursor: pointer; text-align: left; background: #f4f5ff; }
 button { white-space: nowrap; }
 button.chip { white-space: normal; }
 .error { color: #d9483b; }
+.meters { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
+.meters h3 { margin: 0; }
+.meter { display: flex; flex-direction: column; min-width: 220px; }
+.fact { cursor: pointer; }
+.timeline { list-style: none; padding: 0; }
+.timeline li { border-left: 3px solid #4cc38a; padding: 4px 12px; }
+.timeline li.old { border-color: #59607c; opacity: .7; }

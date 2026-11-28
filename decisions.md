@@ -74,6 +74,16 @@ Log of decisions. **Owner** records who actually made each one:
 | S44 | A22: low-importance facts must speak up when the user asks about them | necessary | user |
 | S45 | A23: links between facts must work across sessions, spending as little as possible | necessary | user |
 | S46 | A24: use the thorough forget (read as: the button does the full audited erase) | better results | user |
+| S47 | A22: when a low-importance fact is the closest match, skip the cut-off and let the model judge | more targeted (option b) | user |
+| S48 | No direct conclusions unless the user mentioned them; may vary by situation | no guesses | user |
+| S49 | Recall sends the top 12 facts, if it improves accuracy and efficiency (changes A3) | better accuracy | user |
+| S50 | Keep scrambled fingerprints of forgotten words to filter app history and outgoing messages (revises S14) | forgotten information must not resurface | chosen |
+| S51 | Logs show "info removed by user's mention" | I need the logs to work that way | user |
+| S52 | Add a fact timeline and cost meter to the demo | missing from the demo | user |
+| S53 | Run the model-based judge when the offline score is above 70 | confirm quality without early spending | user |
+| S54 | Test derived-fact flagging and links across messages | verify | user |
+| S55 | Keep asking on similar names and sharing, and also fix the unattended jobs (conflict, still open) | | user |
+| S56 | This project's README lives in its own `Sahayak-README.md` | keep it separate | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -102,6 +112,7 @@ Log of decisions. **Owner** records who actually made each one:
 | A22 | Low importance = one-off items only (never plans, health, identity, work, people); "directly" = shared keyword or similarity of 0.45 |
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
 | A24 | The UI rejects other hosts (forget behaviour now set by S46) |
+| A27 | Salted hashes of up to 5-word phrases; matching app text is replaced, matching changes are blocked, others cannot reintroduce them, and the user mentioning them again lifts the filter (S9) |
 | A26 | The Forget button's model-guided cleanup is limited to related facts (copies, derived, same subject, or naming the same value); typed forget is unrestricted |
 | A25 | S44 done by lowering the similarity needed from 0.45 to 0.25; S45 offers 5 related earlier facts inside the existing extraction call |
 | A21 | Security fixes: only typed text can ask to forget; only offered tools can be called; free text from others cannot replace app records |

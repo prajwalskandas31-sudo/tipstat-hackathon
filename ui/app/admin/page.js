@@ -22,7 +22,36 @@ const TABS = {
   History: (f) => f.valid_to,
 };
 
+function Meter({ label, used, limit }) {
+  return (
+    <div className="meter">
+      <span className="muted">{label}: {used} of {limit}</span>
+      <progress value={Math.min(used, limit)} max={limit} />
+    </div>
+  );
+}
+
+function Timeline({ facts, chosen }) {
+  const f = facts.find((x) => x.id === chosen);
+  if (!f) return <div className="muted">Click a memory to see its history.</div>;
+  const chain = facts.filter((x) => x.subject === f.subject && x.predicate === f.predicate);
+  return (
+    <ol className="timeline">
+      {chain.map((x) => (
+        <li key={x.id} className={x.valid_to || x.status === "claim" ? "old" : "now"}>
+          <b>{x.value}</b>
+          <div className="muted">
+            {x.source_message_id} · {x.source_ts?.slice(0, 16).replace("T", " ")}
+            {x.valid_to ? ` · until ${x.valid_to}` : x.status === "claim" ? " · unconfirmed claim" : ` · ${x.status}`}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export default function Admin() {
+  const [chosen, setChosen] = useState(null);
   const { state, offline, load } = useDemoState();
   const [tab, setTab] = useState("All");
   const [question, setQuestion] = useState("");
@@ -60,7 +89,6 @@ export default function Admin() {
         <span className="grow" />
         <button disabled={busy} onClick={() => { setProbe(null); run("/demo/replay", {}); }}>⇥ Step practice message</button>
         <button disabled={busy} onClick={() => { setProbe(null); run("/demo/reset", {}); }}>Reset</button>
-        <span className="muted">{state.usage.calls} model calls · ~{state.usage.tokens} input tokens</span>
       </header>
       <div className="console">
         {error && <p className="error">{error}</p>}
@@ -77,6 +105,15 @@ export default function Admin() {
               <div className="muted">{text}</div>
             </div>
           ))}
+        </div>
+        <div className="panel meters">
+          <h3>Cost meter</h3>
+          <Meter label="This message: model calls" used={inc.calls || 0} limit={2} />
+          <Meter label="This message: input tokens" used={inc.tokens || 0} limit={10000} />
+          <span className="muted">
+            Run total: {state.usage.calls} calls · ~{state.usage.tokens} input tokens
+            {state.usage.cost > 0 && ` · $${state.usage.cost.toFixed(4)} reported by the gateway`}
+          </span>
         </div>
         <form className="panel" onSubmit={async (e) => {
           e.preventDefault();
@@ -112,7 +149,7 @@ export default function Admin() {
               ))}
             </div>
             {state.facts.filter(TABS[tab]).reverse().map((f) => (
-              <div key={f.id} className={`fact${(inc.added || []).includes(f.id) ? " new" : ""}${f.valid_to ? " closed" : ""}${used.includes(f.id) ? " used" : ""}`}>
+              <div key={f.id} onClick={() => setChosen(f.id)} className={`fact${(inc.added || []).includes(f.id) ? " new" : ""}${f.valid_to ? " closed" : ""}${used.includes(f.id) ? " used" : ""}`}>
                 <div>{f.subject} · {f.predicate}: {f.value}</div>
                 <div className="muted">
                   “{f.quote}” · {f.source_message_id} · {f.kind} · {f.tier}
@@ -123,6 +160,8 @@ export default function Admin() {
             ))}
           </div>
           <div className="panel">
+            <h3>Fact timeline</h3>
+            <Timeline facts={state.facts} chosen={chosen} />
             <h3>Audit log</h3>
             <div className="log">
               {[...state.logs].reverse().map((l) => <div key={l.id}>{l.message_id} {l.decision.toUpperCase()} · {l.reason}</div>)}
