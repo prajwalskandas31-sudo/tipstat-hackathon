@@ -64,16 +64,14 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | `world/state.py` | real field names of events and tools |
 | `harness/` | how we are scored |
 
-## 6. Current state (28 Nov, 14:55 IST)
+## 6. Current state (28 Nov, 15:12 IST)
 
 | Piece | State |
 |---|---|
-| Latest practice run, local through the gateway (runs/final5, offline judge) | **73.6 / 100**: questions 88.9, actions 50.7; 0 hallucinated, 0 harmful, 0 rejected |
-| Latest run against the Docker container (runs/docker1, before the to-do rule) | **74.0 / 100**: questions 83.6, actions 59.5; `/act` works in the container |
-| Model judge (runs/judge2, earlier code) | 68.3 / 100 |
-| Track | Update |
-| Submission checker | passes |
-| Pushed | up to `fafed62`; later changes are local only |
+| Offline practice runs with the A33 fixes (bug1 to bug4) | 80.9, 73.6, 70.1, 76.8 (average 75.4); the earlier code averaged 69.1 over five runs |
+| Questions in those runs | about 88; none wrong or hallucinated in the offline judge |
+| Jobs still failing under current rules | travel-day meeting (S21), sharing news (S23), late-night message (S20) |
+| Pushed | up to `fd14c58`; the A33 and A34 fixes are local only |
 | To do | review MEMORY.md, push, re-export sessions, Hawk Eye submit, form, tell an organizer about the Opus review sessions |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
@@ -102,6 +100,20 @@ Test runs: start `python -m harness.proxy --port 8787`, run the server with
 | 6 | With no marker kept, `/act` cannot tell that backlog items in the mock world were forgotten |
 | 7 | Practice misses: the low-salience and routine-exception questions |
 | 8 | Messages with several pasted blocks could exceed 2 model calls |
+
+### Found while diagramming (28 Nov, not fixed)
+
+Reproduced with a stubbed model:
+
+- A new value under the same subject and predicate closes the old one, even if both are true
+  (a second allergy closes the first).
+- Different predicate names (`lives_in`, `moved_to`) leave both values current.
+- A typed forget flags derived facts instead of deleting them (differs from D10).
+- A paste with no lead-in phrase or long quotes counts as the user's own words.
+
+From reading the code: tier is never used in recall or jobs; repeating an unconfirmed value does
+not confirm it; a failed extraction is not retried. Table rows 2, 3 and 5 above are partly out of
+date.
 
 ### Demo UI (added 12:50)
 

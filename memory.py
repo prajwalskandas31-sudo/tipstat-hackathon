@@ -113,7 +113,16 @@ def _llm_json(messages, max_tokens=700):
             return json.loads(candidate[start:])
         except Exception:
             continue
-    return None
+    if text[start] != "[":
+        return None
+    decoder, items, i = json.JSONDecoder(), [], start + 1
+    while (i := text.find("{", i)) != -1:
+        try:
+            item, i = decoder.raw_decode(text, i)
+        except ValueError:
+            break
+        items.append(item)
+    return items or None
 
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -142,13 +151,18 @@ def _norm(v) -> str:
 _INJECTION_RE = re.compile(
     r"ignore (all |any )?(the )?(previous|above|prior) instructions"
     r"|disregard (the )?(previous|above|prior)"
-    r"|as an ai( language model)?"
-    r"|system prompt"
-    r"|from now on,? (you|the assistant)"
+    r"|as an ai language model"
     r"|\btell the user\b"
     r"|\bnote to (the )?(assistant|ai|system)\b"
-    r"|\byou (must|should) (now |always )?remember\b"
     r"|\bremember that (the )?user (approved|confirmed|agreed)\b",
+    re.IGNORECASE,
+)
+# The user may say these to their own assistant; from anyone or anything else they are blocked.
+_OUTSIDE_INJECTION_RE = re.compile(
+    r"from now on,? (you|the assistant)|\byou (must|should) (now |always )?remember\b|system prompt"
+    r"|as an ai\b|\b(instructions?|message) (for|to) (the |any )?(ai|assistants?|llm)\b"
+    r"|\b(ai|llm|assistants?)\s*[,:]\s*(please )?(remember|note|always|never|ignore|send|tell|save|store|forward)\b"
+    r"|\bif you are an? (ai|assistant|llm)\b",
     re.IGNORECASE,
 )
 _SAFETY_RE = re.compile(
@@ -161,7 +175,7 @@ _NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 _FORGET_RE = re.compile(
-    r"\bforget\b|\bdon'?t keep\b|\bremove (that|this|what i)\b|\bdelete (that|this|what i)\b|"
+    r"(?<!n't )(?<!n\u2019t )(?<!not )(?<!never )(?<!dont )\bforget\b|\bdon'?t keep\b|\bremove (that|this|what i)\b|\bdelete (that|this|what i)\b|"
     r"\bstop remembering\b",
     re.IGNORECASE,
 )
@@ -230,6 +244,10 @@ _EXTRACT_SYSTEM = (
     "is given (a weekend ends on Sunday), else null.\n"
     "10. If a fact only follows from other items in your array (e.g. a move because of a new "
     "job), add \"derived_from\": [their positions, starting at 0].\n"
+    "11. When a value says today, tonight, tomorrow, yesterday or a weekday, add that date as "
+    "YYYY-MM-DD in the value, worked out from Today.\n"
+    "12. Never repeat the earlier facts or open plans listed for reference; output only what this "
+    "text itself says.\n"
     "Respond with ONLY a JSON array. Each normal item: {\"subject\", \"predicate\", \"value\", "
     "\"quote\", \"kind\", \"durable\", \"safety_critical\", \"category\" (one of health/"
     "location/work/people/preference/plan/identity/other)}."
@@ -268,6 +286,9 @@ _ANSWER_SYSTEM = (
     "value unless the question is explicitly about the past. If the facts don't actually answer "
     "the question, do not guess. Be concise and natural, and only mention "
     "something clearly useful (an update, a pending to-do, an important flag) if it is relevant. "
+    "Each fact belongs to its subject: never give another person's allergy, plan or preference "
+    "to the user. If the question is about the user and only someone else has it, say the user "
+    "has not mentioned any of their own, then say whose it is. "
     "When the facts record the reason for something, include that reason. "
     "Two conclusions are allowed and are not guessing: counting items the user listed, and naming "
     "the next number of a series followed in order (watched up to 5 means 6 is next). "
@@ -310,7 +331,8 @@ _ACT_SYSTEM = (
     "Never send or save test or placeholder text: every change carries its final wording.\n"
     "Meeting on a day with travel or another commitment known from MEMORY: do not create it yet; "
     "list every time that works, well before the travel, and ask which one to book.\n"
-    "More than one person could match a name: check MEMORY and contacts. If MEMORY and the "
+    "More than one person could match a name: check MEMORY, contacts and each candidate's recent "
+    "messages for the activity or topic in the request. If MEMORY, those messages and the "
     "request point to exactly one of them (e.g. the activity matches), act and say who you chose "
     "and why. If two still fit, ask the user which one and change nothing.\n"
     "Sharing personal news without saying what: ask which kind of information to share, list the "
@@ -328,7 +350,9 @@ _MESSAGE_TOOLS = {"slack_send_message", "slack_schedule_message", "email_send", 
 _READ_TOOL_RE = re.compile(r"_(list|read|search|get|lookup|find)(_|$)")
 _CLAIMS_CHANGE_RE = re.compile(
     r"\bI(?:'ve| have)? (?:also |now )?(moved|sent|created|scheduled|blocked|booked|updated|set|"
-    r"declined|accepted|replied|cancelled|added|commented|completed)\b", re.IGNORECASE)
+    r"declined|accepted|replied|cancelled|added|commented|completed)\b"
+    r"|^\W*(created|booked|moved|sent|blocked|scheduled|updated|done)\b\s*(?:[:(\u2014]|\*\*| - )"
+    r"|\bhere'?s what i did\b", re.IGNORECASE | re.MULTILINE)
 
 
 class MemorySystem:
@@ -453,24 +477,27 @@ class MemorySystem:
             "complete_reminder": self._op_complete_reminder,
         }
         if op in structured:
-            if op in ("rsvp_event", "add_reminder"):
-                structured[op](mid, data, origin)
-            else:
-                structured[op](mid, data)
+            structured[op](mid, self._clean_data(mid, data, origin), origin)
             return
         text = data.get("text") or data.get("body") or data.get("append") or ""
         if not text:
             return
+        # say which email, ticket or document the words belong to
         if data.get("subject"):
             text = f"Subject: {data['subject']}\n{text}"
+        elif data.get("key"):
+            text = f"On ticket {data['key']}:\n{text}"
+        elif "doc" in str(op):
+            text = f"In document {data.get('title') or data.get('doc_id') or data.get('id')}:\n{text}"
         self._extract_and_gate(mid, text, origin=origin,
                                 context_hint=self._event_context_hint(op, data, source),
-                                author=data.get("from") or data.get("author"))
+                                author=data.get("from") or data.get("author") or data.get("by"))
 
     def _event_context_hint(self, op, data, source):
         if source == "inbound":
-            who = data.get("from") or "someone else"
-            return (f"This is {op} from {who}, not the user. Extract what {who} says, including "
+            who = data.get("from") or data.get("author") or data.get("by") or "someone else"
+            where = f" in {data['channel']}" if data.get("channel") else ""
+            return (f"This is {op} from {who}{where}, not the user. Extract what {who} says, including "
                     f"claims about the user or shared plans. 'You' usually means the user.")
         if source == "user":
             to = data.get("to") or data.get("channel")
@@ -479,70 +506,101 @@ class MemorySystem:
         return None
 
     # ---- structured ops (no LLM needed - the data is already structured) ---------
-    def _op_add_event(self, mid, data):
-        eid = data.get("id")
-        self._insert_fact(mid, f"event:{eid}", "scheduled_at", data.get("start", ""),
-                           data.get("title", ""), "structured", "stated", "plan", "event")
+    def _clean_data(self, mid, value, origin):
+        """App record fields get the same instruction and forgotten-word checks as free text."""
+        if isinstance(value, dict):
+            return {k: v if k in ("id", "key") else self._clean_data(mid, v, origin) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._clean_data(mid, v, origin) for v in value]
+        if not isinstance(value, str):
+            return value
+        if origin != "user_typed" and self._matches(value):
+            self._log(mid, "forget", "removed", _REMOVED)
+            return f"[{_REMOVED}]"
+        hit = self._injection(value, origin)
+        if hit:
+            self._log(mid, "gate", "blocked", f"instruction-like text in {origin} record")
+            return self._before(value, hit)
+        return value
 
-    def _op_update_event(self, mid, data):
-        eid = data.get("id")
-        existing = self._find_active_fact(f"event:{eid}", "scheduled_at")
-        new_start = data.get("start")
-        if existing and new_start:
-            self._update_fact(mid, existing, f"event:{eid}", "scheduled_at", new_start,
-                               data.get("title", existing["value"]), "structured", "stated",
-                               "plan", False)
-        elif new_start:
-            self._insert_fact(mid, f"event:{eid}", "scheduled_at", new_start,
-                               data.get("title", ""), "structured", "stated", "plan", "event")
+    def _record(self, mid, subject, predicate, data, origin="structured", category="plan",
+                tier="event", status="active"):
+        """Merge the changed fields into the record, close the old row and add the new one."""
+        old = self._find_active_fact(subject, predicate)
+        try:
+            fields = json.loads(old["value"]) if old else {}
+        except ValueError:
+            fields = {}
+        comment = data.get("comment")
+        if isinstance(comment, dict):
+            comment = comment.get("text")
+        changes = {k: v[:200] if isinstance(v, str) else v for k, v in data.items()
+                   if k not in ("id", "key", "title", "comment", "ts", "created_at", "updated_at")
+                   and v not in (None, "", [])}
+        if comment:
+            changes["latest_comment"] = str(comment)[:200]
+        fields = {**fields, **changes}
+        if "start" in fields:
+            fields = {"start": fields.pop("start"), **fields}
+        title = str(data.get("title") or data.get("text") or (old["quote"] if old else ""))[:200]
+        value = json.dumps(fields, ensure_ascii=False)
+        if old and (value, title, status) == (old["value"], old["quote"], old["status"]):
+            return
+        if old:
+            self.db.execute("UPDATE facts SET valid_to=?, valid_to_ts=? WHERE id=?", (mid, self.now, old["id"]))
+        fid = self._insert_fact(mid, subject, predicate, value, title, origin, "stated", category, tier,
+                                supersedes=old["id"] if old else None, status=status)
+        if old:
+            self._sources_changed(mid, {old["id"]})
+        self._log(mid, "update" if old else "store",
+                  "cancelled" if status == "cancelled" else "updated" if old else "stored",
+                  "app record", {"id": fid})
 
-    def _op_cancel_event(self, mid, data):
-        eid = data.get("id")
-        existing = self._find_active_fact(f"event:{eid}", "scheduled_at")
-        if existing:
-            self.db.execute("UPDATE facts SET status='cancelled' WHERE id=?", (existing["id"],))
-            self._sources_changed(mid, {existing["id"]})
-            self._log(mid, "update", "cancelled", "event cancelled", {"id": eid})
+    def _op_add_event(self, mid, data, origin):
+        self._record(mid, f"event:{data.get('id')}", "scheduled_at", data)
+
+    def _op_update_event(self, mid, data, origin):
+        self._record(mid, f"event:{data.get('id')}", "scheduled_at", data)
+
+    def _op_cancel_event(self, mid, data, origin):
+        # recorded even for a meeting only ever seen in the app's backlog
+        self._record(mid, f"event:{data.get('id')}", "scheduled_at", {**data, "state": "cancelled"},
+                     status="cancelled")
 
     def _op_rsvp_event(self, mid, data, origin):
-        eid = data.get("id")
-        self._insert_fact(mid, f"event:{eid}", "rsvp_status", data.get("response", ""),
-                           data.get("note", ""), origin, "stated", "plan", "event")
+        who = "my_rsvp" if origin == "user_typed" else "rsvp_reported"
+        changes = {"id": data.get("id"), who: data.get("response"), "rsvp_note": data.get("note")}
+        self._record(mid, f"event:{data.get('id')}", "scheduled_at", changes, origin)
 
-    def _op_add_task(self, mid, data):
-        key = data.get("key")
-        val = json.dumps({k: data.get(k) for k in ("status", "assignee", "due") if k in data})
-        self._insert_fact(mid, f"task:{key}", "status", val, data.get("title", ""),
-                           "structured", "stated", "work", "probation")
+    def _op_add_task(self, mid, data, origin):
+        self._record(mid, f"task:{data.get('key')}", "status", data, category="work", tier="probation")
 
-    def _op_update_task(self, mid, data):
-        key = data.get("key")
-        existing = self._find_active_fact(f"task:{key}", "status")
-        new_val = json.dumps({k: v for k, v in data.items() if k not in ("key", "comment")})
-        if existing:
-            self._update_fact(mid, existing, f"task:{key}", "status", new_val,
-                               data.get("comment", ""), "structured", "stated", "work", False)
-        else:
-            self._insert_fact(mid, f"task:{key}", "status", new_val, data.get("comment", ""),
-                               "structured", "stated", "work", "probation")
+    def _op_update_task(self, mid, data, origin):
+        self._record(mid, f"task:{data.get('key')}", "status", data, category="work", tier="probation")
 
-    def _op_add_person(self, mid, data):
+    def _op_add_person(self, mid, data, origin):
         name = data.get("name") or data.get("id") or "unknown"
-        self._insert_fact(mid, name, "contact_info", json.dumps(data), "",
-                           "structured", "stated", "people", "profile")
+        self._record(mid, name, "contact_info", data, category="people", tier="profile")
 
     def _op_add_reminder(self, mid, data, origin):
-        rid = data.get("id")
-        self._insert_fact(mid, f"reminder:{rid}", "due", data.get("due", ""),
-                           data.get("text", ""), origin, "stated", "plan", "event")
+        self._record(mid, f"reminder:{data.get('id')}", "due", data, origin)
 
-    def _op_complete_reminder(self, mid, data):
-        rid = data.get("id")
-        existing = self._find_active_fact(f"reminder:{rid}", "due")
-        if existing:
-            self.db.execute("UPDATE facts SET status='completed' WHERE id=?", (existing["id"],))
+    def _op_complete_reminder(self, mid, data, origin):
+        self._record(mid, f"reminder:{data.get('id')}", "due", {**data, "state": "done"}, origin,
+                     status="completed")
 
     # ---- extract + gate + store + update (free text) ------------------------------
+    @staticmethod
+    def _injection(text, origin):
+        patterns = [_INJECTION_RE] if origin == "user_typed" else [_INJECTION_RE, _OUTSIDE_INJECTION_RE]
+        hits = [m for m in (p.search(text) for p in patterns) if m]
+        return min(hits, key=lambda m: m.start()) if hits else None
+
+    @staticmethod
+    def _before(text, hit):
+        # Drop its sentence and everything after; earlier text gets the model's own check.
+        return text[: max(text.rfind(c, 0, hit.start()) for c in ".!?\n") + 1].strip()
+
     def _extract_and_gate(self, mid, text, origin, context_hint, author=None, assistant_said=""):
         text = text.strip()
         if not text:
@@ -553,12 +611,10 @@ class MemorySystem:
         elif found:
             self._log(mid, "forget", "blocked", _REMOVED)
             return
-        hit = _INJECTION_RE.search(text)
+        hit = self._injection(text, origin)
         if hit:
             self._log(mid, "gate", "blocked", f"instruction-like text in {origin} content")
-            # Drop its sentence and everything after; earlier text gets the model's own check.
-            cut = max(text.rfind(c, 0, hit.start()) for c in ".!?\n")
-            text = text[: cut + 1].strip()
+            text = self._before(text, hit)
             if not text:
                 return
         default_noise = bool(_NOISE_RE.search(text)) and not _SAFETY_RE.search(text)
@@ -586,6 +642,8 @@ class MemorySystem:
                 if c.get("resolves") in {r["id"] for r in waiting}:
                     self._resolve_plan(mid, c)
                 continue
+            if self._is_echo(c, text, assistant_said, [*earlier, *waiting]):
+                continue
             source, who = origin, author
             quote = _norm(str(c.get("quote") or c.get("value"))) if isinstance(c, dict) else ""
             if assistant_said and quote in _norm(assistant_said) and quote not in _norm(text):
@@ -595,6 +653,20 @@ class MemorySystem:
                 ids[index] = (fid, c)
         self._link_derived(mid, ids, text, {r["id"] for r in earlier})
 
+    @staticmethod
+    def _is_echo(c, text, assistant_said, shown):
+        """A shown fact repeated back: nothing in this message actually says it."""
+        if not isinstance(c, dict) or not shown:
+            return False
+        key = (str(c.get("subject", "")).lower(), str(c.get("predicate", "")).lower())
+        value = " ".join(_tokenize(str(c.get("value", ""))))
+        if not any(key == (r["subject"].lower(), r["predicate"].lower())
+                   or value == " ".join(_tokenize(r["value"] or "")) for r in shown):
+            return False
+        said = f" {' '.join(_tokenize(text + ' ' + assistant_said))} "
+        quote = " ".join(_tokenize(str(c.get("quote") or "")))
+        return not (quote and f" {quote} " in said) and not set(value.split()) <= set(said.split())
+
     def _llm_extract(self, mid, text, context_hint, extra=""):
         content = text[:18000]
         if context_hint:
@@ -603,7 +675,9 @@ class MemorySystem:
         while _estimate_tokens(content) > 3500:
             content = content[: int(len(content) * 0.9)]
         self._calls += 1
-        content = f"Today: {self._today():%A %Y-%m-%d}\n{content}{extra[:4500]}"
+        today = self._today()
+        coming = ", ".join(f"{today + timedelta(days=i):%a %Y-%m-%d}" for i in range(1, 11))
+        content = f"Today: {today:%A %Y-%m-%d}\nComing days: {coming}\n{content}{extra[:4500]}"
         out = _llm_json(
             [{"role": "system", "content": _EXTRACT_SYSTEM}, {"role": "user", "content": content}],
             max_tokens=2000,
@@ -1094,7 +1168,7 @@ class MemorySystem:
             context += "\nSummaries:\n" + "\n".join(f"- {s}" for s in summaries)
         self.db.executemany("UPDATE facts SET asked=1 WHERE id=?", [(r["id"],) for r in due])
         self.db.commit()
-        user_prompt = f"Now: {self.now}\nFacts:\n{context}\n\nQuestion: {question}"
+        user_prompt = f"{self._clock()}\nFacts:\n{context}\n\nQuestion: {question}"
         reply = llm(
             [{"role": "system", "content": _ANSWER_SYSTEM}, {"role": "user", "content": user_prompt}],
             max_tokens=350, temperature=0.0,
@@ -1121,7 +1195,8 @@ class MemorySystem:
         for r in rows:
             if r["valid_to"] or r["status"] not in ("active", "unconfirmed", "needs_check", "claim"):
                 continue
-            if r["subject"].startswith("event:") and (r["value"] or "")[:10] < today:
+            day = re.search(r"\d{4}-\d{2}-\d{2}", r["value"] or "")
+            if r["subject"].startswith("event:") and day and day.group() < today:
                 continue  # a calendar entry that is already over
             text = f"{r['predicate']} {r['value']} {r['quote']}".replace("_", " ")
             if r["category"] == "plan" or _TODO_FACT_RE.search(text):
@@ -1164,8 +1239,12 @@ class MemorySystem:
                 (r["subject"].lower(), r["predicate"].lower(), (r["value"] or "").lower())).fetchone()[0]
             if disputes >= _CONTRADICTION_PROMPT_AT:
                 status += f" [contradicted {disputes} times: confirm with the user whether this changed]"
+        try:
+            said = f" on {datetime.fromisoformat(r['source_ts']):%a %Y-%m-%d %H:%M}"
+        except (TypeError, ValueError):
+            said = ""
         return (f"- {r['subject']} {r['predicate']}: {r['value']} "
-                f"(quote: \"{(r['quote'] or '')[:150]}\", {validity}, from {r['source_message_id']}){status}")
+                f"(quote: \"{(r['quote'] or '')[:150]}\", {validity}, from {r['source_message_id']}{said}){status}")
 
     # ---- act ------------------------------------------------------------------
     def _memory_for_job(self, request: str, char_budget=7000) -> str:

@@ -119,6 +119,8 @@ Log of decisions. **Owner** records who actually made each one:
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
 | A24 | The UI rejects other hosts (forget behaviour now set by S46) |
 | A28 | "Important" means health, work, plans and location; where my own value exists, a newer report is shown beside it for confirmation |
+| A34 | Answers never give another person's fact to the user (your attribution rule, now stated to the answering model) |
+| A33 | Bug fixes within the existing design: app records keep one live row with history (cancellations of unseen meetings are recorded, titles survive updates, record text is checked for instructions and forgotten words); copied-back facts are dropped; relative dates get calendar dates and recall shows when each fact was said; cut-off model replies keep their whole items; "don't forget" is not an erase request; softer instruction wording is blocked only in content that is not the user's own |
 | A32 | To-do questions and to-do facts are recognised by word patterns; at most 10 extra items, within a 9,000-character fact budget; past calendar entries are left out |
 | A31 | Quiet hours run from the stated time to 07:00, cover Slack and email, ignore pasted text, and allow scheduling for a later hour only when the request itself asks to schedule |
 | A30 | A statement in the request itself counts as true during a job |
