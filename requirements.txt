@@ -1,3 +1,6 @@
-# The starter uses only the standard library. Add what you need, e.g.:
-# sentence-transformers
-# numpy
+# CPU-only torch wheel (smaller/faster to install than the default CUDA build)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+sentence-transformers
+rank-bm25
+numpy

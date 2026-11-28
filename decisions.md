@@ -1,0 +1,88 @@
+# decisions.md
+
+Log of decisions. **Owner** records who actually made each one:
+`user` = proposed by me, the participant; `chosen` = the assistant offered options and I picked;
+`assistant` = the coding assistant set it without asking (needs my review).
+
+## Design decisions (from my venue playbook)
+
+| ID | Decision | Reason given in the playbook | Owner | In code |
+|---|---|---|---|---|
+| D1 | Pipeline: Extract, Gate, Store, Update/Forget, Recall | structure of the system | user | yes |
+| D2 | Fact record: subject, predicate, value, quote, source ids, origin, kind, valid_from/to, mention count, tier, derived_from | source for every fact | user | partly: no `derived_from`, no session id |
+| D3 | Only user-typed text creates facts; pasted and tool text is reference only; instruction-like lines blocked and logged | injection firewall | user | partly: see D-open-2 |
+| D4 | Two tiers; promote on repeat mention or clear importance | removes one-off noise | user | yes, but recall ignores tier |
+| D5 | Safety-critical facts skip probation | e.g. allergy | user | yes |
+| D6 | Plans expire and never become profile traits | a plan is not a trait | user | partly: no end date |
+| D7 | A search is not a fact about the person | no guessing | user | partly: regex only |
+| D8 | Close, do not overwrite; link related changes | keep history | user | closing yes, linking no |
+| D9 | Store only what was said | no invented details | user | prompt only |
+| D10 | Deletion cascades to derived facts and summaries | real deletion | user | faulty, see D-open-1 |
+| D11 | Tombstones hold no readable content | probes cannot leak | user | rows yes, log no |
+| D12 | Rebuild summaries from facts and quotes only | stops drift | user | no summaries yet |
+| D13 | Cheap rules first, LLM second | cost budget | user | yes |
+| D14 | Audit log of stored, skipped, blocked, with reason | demo and trust | user | table only |
+| D15 | Demo: user view plus admin console | live demo | user | deferred |
+
+## Decisions made in this session (28 Nov 2026)
+
+| ID | Decision | Reason | Owner |
+|---|---|---|---|
+| S1 | Focus: Remember and Update | my choice | user |
+| S2 | Recall is a hybrid of semantic, keyword and other signals | cheap, fast, strong on all question formats | user |
+| S3 | All three signals scored for every question | local model costs no LLM budget; small fact set | chosen |
+| S4 | SQLite for storage | single file, easy filtering | chosen |
+| S5 | Core pipeline first, demo UI if time remains | code freeze at 17:00 | chosen |
+| S6 | Keep `understanding.md` and `decisions.md` | shared understanding and context limits | user |
+| S7 | Forget: on "forget about my ex Riya", first find all information related to Riya and delete all of it, and lastly delete the latest part (the request itself) that was used to find and clear it | real, complete deletion | user |
+| S8 | Store facts that come from other people, not only what the user says | later questions, tests or situations may depend on what someone else said | user |
+| S9 | A forgotten subject mentioned again later is stored as new and handled like any other information | it is new information | user |
+| S10 | Optional: capture some context on the user's feelings at that moment | helps take better decisions | user |
+| S11 | What the user says wins over others. Others never change the user's details, especially medical. If a contradiction keeps coming up, prompt the user to check whether something changed | it is the user's personal assistant | user |
+| S12 | Articles and emails the user pastes are stored too, as "this article says", never as the user's words (revises D3) | same reason as S8; open to discussion if a conflict appears | user |
+| S13 | Mixed facts: remove only the forgotten person's part (option B), clear every hint, audit everything | Kavya is a different person whose information must not be lost; shared facts may be needed | user |
+| S14 | Forgetting works from a `todo.md`: list what to clear, clear it all, then clear `todo.md`. No marker is kept (revises D11) | keeps everything clear | user |
+| S15 | Prompt the user after about 4-5 repeated contradictions (4 in code) | efficiency matters more than speed of asking | user |
+| S16 | Feelings capture is skipped for now, kept as a future option; it may affect tone and what is kept | optional and adds cost | user |
+| S17 | `/act` checks all prerequisites before any change | fewer assumptions, better information | user |
+| S18 | No guesses: when unsure, say "I am not sure", cite related points and give a one-line simple reason | improves user trust | user |
+| S19 | Act on what the user has given, simply and safely; never go looking elsewhere for forgotten information | if the user asked to forget, that is what must happen | user |
+| S20 | Blocked by a standing preference: explain why and ask whether to schedule it for the next morning | no unconfirmed action | user |
+| S21 | Partly blocked: book clear days, flag the others. Meeting around travel: offer all working times well before it and book the one I confirm | do what is safe, confirm the rest | user |
+| S22 | Similar names: never act without checking; confirm with me at all times | acting unaudited may cause trouble | user |
+| S23 | Sharing updates: ask what type of information, then confirm what to send from it | I control what is shared | user |
+| S24 | Use the official limits only (replaces the tighter limits in A12, A14, A16) | follow the stated rules | user |
+| S25 | Model-based judge is allowed, only after a good offline result | avoid spending the key early | user |
+| S26 | Submission track: Update (replaces S1's focus for the form) | we score better on it, though it is risky | user |
+
+## Set by the assistant, awaiting my review
+
+| ID | Choice in `memory.py` or setup |
+|---|---|
+| A1 | Embedding model `all-MiniLM-L6-v2`, CPU torch, `rank-bm25` |
+| A2 | In-memory SQLite |
+| A3 | Weights: tag 0.3, BM25 0.3, embeddings 0.4; cut-off 0.08; top 8 |
+| A4 | Promotion to profile on the second identical mention |
+| A5 | Categories: health, location, work, people, preference, plan, identity, other |
+| A6 | Third tier `event` for plans |
+| A7 | Regex lists for injection, safety, noise, paste markers and forget |
+| A8 | Facts about others may come from inbound and pasted text; claims about the user may not |
+| A9 | Structured app events stored directly, no LLM call |
+| A10 | Assistant chat turns ignored |
+| A11 | Forget: LLM picks ids from keyword-matched candidates, then all same-subject facts go |
+| A12 | Extraction input cut to 1,500 characters |
+| A13 | Forgetting uses 2 model calls (plan, audit) plus a term scan; failed erases retry on the next message and are hidden from answers meanwhile |
+| A14 | Reasoning switched off for direct OpenRouter calls; 13 s timeout per call |
+| A15 | Conflicting content from others is stored as a `claim` row |
+
+| A16 | `/act`: tool apps picked by keywords; memory block of top matches plus preference, health and plan facts; a read is required before any write; repeat writes blocked; limits of 74 s and 58k tokens |
+| A17 | S19 read as: tools only for lookups and checks; outgoing text only from memory and the request |
+| A18 | If `/act` claims a change but made none, it is challenged once, then replies that it is not sure |
+
+A11 is replaced by S13, S14 and A13. A8 is replaced by S8, S11, S12 and A15.
+
+## Open decisions
+
+| ID | Question |
+|---|---|
+| D-open-4 | When should recall say "I don't know"? |

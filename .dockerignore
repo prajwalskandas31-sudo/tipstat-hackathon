@@ -1,6 +1,8 @@
 .env
 .git/
 runs/
+venv/
+todo.md
 __pycache__/
 *.pyc
 .venv/
