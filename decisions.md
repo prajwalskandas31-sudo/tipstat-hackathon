@@ -82,8 +82,14 @@ Log of decisions. **Owner** records who actually made each one:
 | S52 | Add a fact timeline and cost meter to the demo | missing from the demo | user |
 | S53 | Run the model-based judge when the offline score is above 70 | confirm quality without early spending | user |
 | S54 | Test derived-fact flagging and links across messages | verify | user |
-| S55 | Keep asking on similar names and sharing, and also fix the unattended jobs (conflict, still open) | | user |
+| S55 | Keep asking on similar names and sharing, and also fix the unattended jobs (settled by S59) | | user |
 | S56 | This project's README lives in its own `Sahayak-README.md` | keep it separate | user |
+| S57 | A colleague's reported change may become the current value if I never said otherwise, kept uncertain, and checked with me if important | reports matter but are not confirmed | user |
+| S58 | Allowed conclusions: next number of a series in order, and counting items I listed (narrows S48) | these follow from what I said | user |
+| S59 | Similar names: send when memory points to exactly one person and say who (revises S22) | asking was judged excessive | user |
+| S60 | Apply the other session's improvements | do the needful | user |
+| S61 | Enforce the quiet-hours rule (S20) in code | an instruction to the model alone was not reliable | user |
+| S62 | To-do questions always include open plans and to-dos, even if they rank low | answer from every possible match; the cost is fine | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -112,6 +118,11 @@ Log of decisions. **Owner** records who actually made each one:
 | A22 | Low importance = one-off items only (never plans, health, identity, work, people); "directly" = shared keyword or similarity of 0.45 |
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
 | A24 | The UI rejects other hosts (forget behaviour now set by S46) |
+| A28 | "Important" means health, work, plans and location; where my own value exists, a newer report is shown beside it for confirmation |
+| A32 | To-do questions and to-do facts are recognised by word patterns; at most 10 extra items, within a 9,000-character fact budget; past calendar entries are left out |
+| A31 | Quiet hours run from the stated time to 07:00, cover Slack and email, ignore pasted text, and allow scheduling for a later hour only when the request itself asks to schedule |
+| A30 | A statement in the request itself counts as true during a job |
+| A29 | From the other session: temperature 0, short gaps are not clashes, clear calendar days are booked, answers include reasons, placeholder text is blocked |
 | A27 | Salted hashes of up to 5-word phrases; matching app text is replaced, matching changes are blocked, others cannot reintroduce them, and the user mentioning them again lifts the filter (S9) |
 | A26 | The Forget button's model-guided cleanup is limited to related facts (copies, derived, same subject, or naming the same value); typed forget is unrestricted |
 | A25 | S44 done by lowering the similarity needed from 0.45 to 0.25; S45 offers 5 related earlier facts inside the existing extraction call |

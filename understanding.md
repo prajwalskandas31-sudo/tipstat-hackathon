@@ -64,16 +64,17 @@ around commitments the calendar does not know; standing preferences; no duplicat
 | `world/state.py` | real field names of events and tools |
 | `harness/` | how we are scored |
 
-## 6. Current state (28 Nov, 13:05 IST)
+## 6. Current state (28 Nov, 14:55 IST)
 
 | Piece | State |
 |---|---|
-| Practice score through the gateway (offline judge, runs/proxy6) | **73.6 / 100**: questions 88.9, actions 50.7; 0 hallucinated, 0 harmful, 0 rejected |
-| Memory | SQLite on disk; derived links, daily summaries, plan timers, low-importance gate |
-| Demo UI | Next.js in ui/ with demo.py |
-| Docker | rebuilt 13:06, builds and answers; checker fails only on missing prompt_history/ |
-| MEMORY.md, README run section | drafted, awaiting my review, not committed |
-| prompt_history/ | not done |
+| Latest practice run, local through the gateway (runs/final5, offline judge) | **73.6 / 100**: questions 88.9, actions 50.7; 0 hallucinated, 0 harmful, 0 rejected |
+| Latest run against the Docker container (runs/docker1, before the to-do rule) | **74.0 / 100**: questions 83.6, actions 59.5; `/act` works in the container |
+| Model judge (runs/judge2, earlier code) | 68.3 / 100 |
+| Track | Update |
+| Submission checker | passes |
+| Pushed | up to `fafed62`; later changes are local only |
+| To do | review MEMORY.md, push, re-export sessions, Hawk Eye submit, form, tell an organizer about the Opus review sessions |
 
 Test runs: start `python -m harness.proxy --port 8787`, run the server with
 `OPENAI_BASE_URL=http://127.0.0.1:8787/v1`, add `--proxy http://127.0.0.1:8787` to the harness.
