@@ -9,20 +9,20 @@ Log of decisions. **Owner** records who actually made each one:
 | ID | Decision | Reason given in the playbook | Owner | In code |
 |---|---|---|---|---|
 | D1 | Pipeline: Extract, Gate, Store, Update/Forget, Recall | structure of the system | user | yes |
-| D2 | Fact record: subject, predicate, value, quote, source ids, origin, kind, valid_from/to, mention count, tier, derived_from | source for every fact | user | partly: no `derived_from`, no session id |
-| D3 | Only user-typed text creates facts; pasted and tool text is reference only; instruction-like lines blocked and logged | injection firewall | user | partly: see D-open-2 |
+| D2 | Fact record: subject, predicate, value, quote, source ids, origin, kind, valid_from/to, mention count, tier, derived_from | source for every fact | user | yes, except session id |
+| D3 | Only user-typed text creates facts; pasted and tool text is reference only; instruction-like lines blocked and logged | injection firewall | user | revised by S8, S11, S12: other text is stored with its origin; blocking and logging yes |
 | D4 | Two tiers; promote on repeat mention or clear importance | removes one-off noise | user | yes, but recall ignores tier |
 | D5 | Safety-critical facts skip probation | e.g. allergy | user | yes |
-| D6 | Plans expire and never become profile traits | a plan is not a trait | user | partly: no end date |
-| D7 | A search is not a fact about the person | no guessing | user | partly: regex only |
-| D8 | Close, do not overwrite; link related changes | keep history | user | closing yes, linking no |
-| D9 | Store only what was said | no invented details | user | prompt only |
-| D10 | Deletion cascades to derived facts and summaries | real deletion | user | faulty, see D-open-1 |
-| D11 | Tombstones hold no readable content | probes cannot leak | user | rows yes, log no |
-| D12 | Rebuild summaries from facts and quotes only | stops drift | user | no summaries yet |
+| D6 | Plans expire and never become profile traits | a plan is not a trait | user | yes: check date, user asked once |
+| D7 | A search is not a fact about the person | no guessing | user | partly: a pattern marks it low importance |
+| D8 | Close, do not overwrite; link related changes | keep history | user | yes: `supersedes`, `derived_from` |
+| D9 | Store only what was said | no invented details | user | prompt, plus a filter on repeated-back facts |
+| D10 | Deletion cascades to derived facts and summaries | real deletion | user | partly: summaries dropped; the Forget button deletes derived facts, a typed request flags them |
+| D11 | Tombstones hold no readable content | probes cannot leak | user | yes (revised by S14, S50, S51) |
+| D12 | Rebuild summaries from facts and quotes only | stops drift | user | yes, once a day |
 | D13 | Cheap rules first, LLM second | cost budget | user | yes |
-| D14 | Audit log of stored, skipped, blocked, with reason | demo and trust | user | table only |
-| D15 | Demo: user view plus admin console | live demo | user | deferred |
+| D14 | Audit log of stored, skipped, blocked, with reason | demo and trust | user | yes, shown in the admin console |
+| D15 | Demo: user view plus admin console | live demo | user | yes, in `ui/` |
 
 ## Decisions made in this session (28 Nov 2026)
 
@@ -124,6 +124,10 @@ Log of decisions. **Owner** records who actually made each one:
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
 | A24 | The UI rejects other hosts (forget behaviour now set by S46) |
 | A28 | "Important" means health, work, plans and location; where my own value exists, a newer report is shown beside it for confirmation |
+| A39 | Stress-test fixes 1 to 24. The assistant's reply is read separately, only when it holds a promise or a confirmation; a first-person message that yields nothing gets one second look |
+| A40 | (my pick for choice A, awaiting review) a calendar change is preferred over an older chat fact for that day, both kept |
+| A41 | (choice B) tried, then reverted: it lowered the practice score. S66 and A35 stand |
+| A42 | (my pick for choice C, awaiting review) allergy and health facts join food and health questions only |
 | A38 | Job safeguards: a change only counts if a tool made it; a false claim is retried once; one lookup tool may be used at most 6 times per job; the last affordable call reports instead of reading |
 | A37 | A participant's cancellation settles a plan; a colleague's newer value is stated as current then flagged; only my own one-off items can be low importance |
 | A35 | To apply S66, "progress", "status", "routine" and what is being watched or read also count as the same thing; recall shows what a current fact replaced |
@@ -140,9 +144,15 @@ Log of decisions. **Owner** records who actually made each one:
 | A21 | Security fixes: only typed text can ask to forget; only offered tools can be called; free text from others cannot replace app records |
 | A20 | Second check: text before a flagged sentence goes to the model; the sentence and what follows are dropped, and the model cannot overrule the pattern |
 
-A11 is replaced by S13, S14 and A13. A8 is replaced by S8, S11, S12 and A15.
+A11 is replaced by S13, S14 and A13. A8 is replaced by S8, S11, S12 and A15. A10 is replaced by
+S38. A3's top 8 is replaced by S49 (top 12). The time and token limits in A12, A14 and A16 are
+replaced by S24. A22's similarity of 0.45 is replaced by A25 (0.25).
 
 ## Open decisions
 
+Checked against `memory.py` as saved at 16:16 IST on 28 Nov.
+
 | ID | Question |
 |---|---|
+| A39, A40, A42 | Awaiting my review (A41 was reverted) |
+| A19, A21, A25 to A34 | No explicit approval recorded here (several carry out decisions listed above). Review? |

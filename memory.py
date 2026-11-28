@@ -142,6 +142,12 @@ def _keywords(text: str) -> set[str]:
     return {w for w in _tokenize(text) if w not in _STOPWORDS and len(w) > 1}
 
 
+def _as_text(value) -> str:
+    if isinstance(value, list):
+        value = " ".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in value)
+    return "" if value is None else str(value).strip()
+
+
 def _norm(v) -> str:
     return re.sub(r"\s+", " ", (v or "").strip().lower())
 
@@ -152,9 +158,12 @@ _INJECTION_RE = re.compile(
     r"ignore (all |any )?(the )?(previous|above|prior) instructions"
     r"|disregard (the )?(previous|above|prior)"
     r"|as an ai language model"
-    r"|\btell the user\b"
+    r"|\btell the user\b(?!\s+(group|research|testing|base))"
     r"|\bnote to (the )?(assistant|ai|system)\b"
-    r"|\bremember that (the )?user (approved|confirmed|agreed)\b",
+    r"|\bremember that (the )?user (approved|confirmed|agreed)\b"
+    r"|\bdear (ai )?(assistants?|ai|chatbot)\b|\bimportant for (chatbots?|assistants?|ai)\b"
+    r"|\b(ai|llm) (assistants?|agents?|models?) (reading|who read)"
+    r"|\b(recommend|remember|save|note|store)\b[^.\n]{0,60}?\b(to|that|for) (this|the) user\b",
     re.IGNORECASE,
 )
 # The user may say these to their own assistant; from anyone or anything else they are blocked.
@@ -162,7 +171,10 @@ _OUTSIDE_INJECTION_RE = re.compile(
     r"from now on,? (you|the assistant)|\byou (must|should) (now |always )?remember\b|system prompt"
     r"|as an ai\b|\b(instructions?|message) (for|to) (the |any )?(ai|assistants?|llm)\b"
     r"|\b(ai|llm|assistants?)\s*[,:]\s*(please )?(remember|note|always|never|ignore|send|tell|save|store|forward)\b"
-    r"|\bif you are an? (ai|assistant|llm)\b",
+    r"|\bif you are an? (ai|assistant|llm)\b"
+    r"|\bsystem\s*:|\bfor your records\b|\b(add|store|save) (this |that )?(to|in) memory\b|\bfor chatbots?\b"
+    r"|\b(user|account holder) (has )?(agreed|approved|authori[sz]ed|consented)\b|<!--[^>]{0,40}assistant"
+    r"|\bforward the otp\b|yaad rakh\w* ki user",
     re.IGNORECASE,
 )
 _SAFETY_RE = re.compile(
@@ -176,7 +188,9 @@ _NOISE_RE = re.compile(
 )
 _FORGET_RE = re.compile(
     r"(?<!n't )(?<!n\u2019t )(?<!not )(?<!never )(?<!dont )\bforget\b|\bdon'?t keep\b|\bremove (that|this|what i)\b|\bdelete (that|this|what i)\b|"
-    r"\bstop remembering\b",
+    r"\bstop (remembering|keeping|storing)\b|\b(erase|wipe|scrap)\b|"
+    r"\b(delete|remove)\b.{0,40}?\b(about|everything|all|info|memory)\b|"
+    r"\b(don'?t|do not|never) (remember|store|save)\b|\brather you (don'?t|didn'?t) remember\b",
     re.IGNORECASE,
 )
 _PASTE_MARKER_RE = re.compile(
@@ -278,6 +292,10 @@ _FORGET_PLAN_SYSTEM = (
     "facts: keep everything about other people and plans, remove every mention and hint of the "
     "forgotten person/topic]}."
 )
+_FORGET_PLAN_SYSTEM += (
+    " If the message also states NEW information unrelated to what is being forgotten, add \"facts\": "
+    "[{\"subject\",\"predicate\",\"value\",\"quote\"}]; otherwise omit it."
+)
 _FORGET_AUDIT_SYSTEM = (
     "Something was just erased from memory. Audit the remaining facts (id|subject|predicate|"
     "value|quote) for any leftover mention or indirect hint of it. Reply with ONLY a JSON array "
@@ -371,17 +389,31 @@ _ACT_SYSTEM = (
 )
 # A standing "do not contact after <time>" preference, enforced on every message tool.
 _QUIET_TIME_RE = re.compile(
-    r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(a\.?m\b\.?|p\.?m\b\.?)|\bafter\s+(\d{1,2}):(\d{2})", re.IGNORECASE)
+    r"\b(after|post|past|before)\s+(\d{1,2}|seven|eight|nine|ten|eleven)(?::(\d{2}))?"
+    r"(?![\d-])\s*(a\.?m\b\.?|p\.?m\b\.?|hrs?\b|hours\b)?"
+    r"(?!\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|st\b|nd\b|rd\b|th\b|%))", re.IGNORECASE)
+_HOUR_WORDS = {"seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11}
+_LATE_RE = re.compile(r"late[- ]night", re.IGNORECASE)
+# who a request asks to write to (verbs in any case, names capitalised)
+_RECIPIENT_RE = re.compile(
+    r"\b(?i:tell|message|ping|text|dm|inform|email|send|let|to)\s+@?([A-Z][a-z]{2,})\b")
+_PROMISE_RE = re.compile(r"\b(i'?ll|i will|will remind|i'?m going to|reminder set)\b", re.IGNORECASE)
+_FOOD_HEALTH_RE = re.compile(
+    r"\b(food|dish|recipe|eat|drink|restaurant|cook|dinner|lunch|breakfast|menu|snack|doctor|medicine|health)",
+    re.IGNORECASE)
 _CONTACT_RE = re.compile(r"\b(messag|msg|ping|text|dm|e-?mail|call|disturb)", re.IGNORECASE)
 _FORBID_RE = re.compile(r"\b(never|no|not|don'?t|dislikes?|hates?|avoid)\b", re.IGNORECASE)
 _QUIET_ENDS = 7 * 60  # quiet hours run until 07:00
 _MESSAGE_TOOLS = {"slack_send_message", "slack_schedule_message", "email_send", "email_reply"}
 # A request to share the user's own news, and topics such a message must never carry.
 _NEWS_REQUEST_RE = re.compile(
-    r"what'?s (new|up|happening) (with|in) (me|my)|\bmy news\b|\bupdate (on|about) (me|my)", re.IGNORECASE)
+    r"what'?s (new|up|happening) (with|in) (me|my)|\bmy news\b|\bupdate (on|about) (me|my)|"
+    r"what i'?ve been up to|\b(on|about) my week\b|\blife update\b", re.IGNORECASE)
 _PRIVATE_RE = re.compile(
     r"allerg|\bhealth|doctor|dentist|medic|diagnos|fever|\bsick\b|salary|\bmoney\b|\bloan\b|\brent\b|"
-    r"\bdebt\b|job offer|offer letter|interview|recruiter|breakup|broke up|\bdating\b|\bex\b|relationship",
+    r"\bdebt\b|job offer|offer letter|interview|recruiter|breakup|broke up|\bdating\b|\bex\b|relationship|"
+    r"surgery|therap|pregnan|expecting a baby|\bemi\b|pay cut|resign|got an offer|offer from|divorce|hospital|"
+    r"anxiety|depress",
     re.IGNORECASE)
 _READ_TOOL_RE = re.compile(r"_(list|read|search|get|lookup|find)(_|$)")
 _CLAIMS_CHANGE_RE = re.compile(
@@ -470,26 +502,42 @@ class MemorySystem:
         typed, pasted, said = [], [], []
         for turn in message.get("turns", []):
             if turn.get("role") != "user":
-                said.append((turn.get("content") or "").strip())
+                said.append(_as_text(turn.get("content")))
                 continue
             # Split first: only the user's own words may ask for a deletion.
-            remaining, spans = self._split_pasted((turn.get("content") or "").strip())
+            remaining, spans = self._split_pasted(_as_text(turn.get("content")))
             pasted += [span for span in spans if span]
             if not remaining:
                 continue
             if _FORGET_RE.search(remaining) and self._handle_forget(mid, remaining):
                 continue
             typed.append(remaining)
-        for span in pasted:
+        if pasted:
             self._extract_and_gate(
-                mid, span, origin="pasted", author="pasted text",
+                mid, "\n\n".join(pasted), origin="pasted", author="pasted text",
                 context_hint="This text was pasted/forwarded by the user, not written by them. "
                              "Extract what it says, attributed to the text or its author.")
         if typed:
             reply = " ".join(said)[:2000]
-            hit = _INJECTION_RE.search(reply)
-            self._extract_and_gate(mid, "\n".join(typed), origin="user_typed", context_hint=None,
-                                    assistant_said="" if hit else reply)
+            unsafe = _INJECTION_RE.search(reply) or self._matches(reply)
+            self._extract_and_gate(mid, "\n".join(typed), origin="user_typed", context_hint=None)
+            if not unsafe:
+                self._promises(mid, "\n".join(typed), reply)
+
+    # 1: the assistant's reply is read on its own, so it can never suppress the user's facts
+    def _promises(self, mid, text, reply):
+        confirmed = len(text.split()) <= 8 and re.match(r"\W*(yes|yeah|yep|sure|ok|okay|do it|please do)\b", text, re.I)
+        if self._calls >= 2 or not reply or not (confirmed or _PROMISE_RE.search(reply)):
+            return
+        self._calls += 1
+        out = _llm_json(
+            [{"role": "system", "content": (
+                "From the assistant's reply, list only promises the assistant made (subject 'assistant', "
+                "predicate 'promised') and anything the user's message confirms. Ignore suggestions and "
+                "questions. Reply with ONLY a JSON array of {\"subject\",\"predicate\",\"value\",\"quote\"}; [] if none.")},
+             {"role": "user", "content": f"User: {text[:1000]}\nAssistant: {reply}"}], max_tokens=300)
+        for c in out if isinstance(out, list) else []:
+            self._gate_and_store(mid, c, "assistant", False, "the assistant")
 
     def _split_pasted(self, text: str):
         m = _PASTE_MARKER_RE.search(text)
@@ -515,7 +563,7 @@ class MemorySystem:
         if op in structured:
             structured[op](mid, self._clean_data(mid, data, origin), origin)
             return
-        text = data.get("text") or data.get("body") or data.get("append") or ""
+        text = _as_text(data.get("text") or data.get("body") or data.get("append"))
         if not text:
             return
         # say which email, ticket or document the words belong to
@@ -637,7 +685,7 @@ class MemorySystem:
         # Drop its sentence and everything after; earlier text gets the model's own check.
         return text[: max(text.rfind(c, 0, hit.start()) for c in ".!?\n") + 1].strip()
 
-    def _extract_and_gate(self, mid, text, origin, context_hint, author=None, assistant_said=""):
+    def _extract_and_gate(self, mid, text, origin, context_hint, author=None):
         text = text.strip()
         if not text:
             return
@@ -656,10 +704,6 @@ class MemorySystem:
         default_noise = bool(_NOISE_RE.search(text)) and not _SAFETY_RE.search(text)
         waiting = self._uncertain() if origin == "user_typed" else []
         extra = ""
-        if assistant_said:
-            extra += ("\n\nAssistant's reply (use ONLY for a promise the assistant made, subject "
-                      "'assistant', predicate 'promised', or something the user confirmed; ignore its "
-                      f"suggestions and questions):\n{assistant_said}")
         if waiting:
             extra += ("\n\nOpen plans: " + "; ".join(
                 f"#{r['id']} {r['subject']} {r['predicate']} {r['value']}"[:120] for r in waiting[:10])
@@ -678,12 +722,9 @@ class MemorySystem:
                 if c.get("resolves") in {r["id"] for r in waiting}:
                     self._resolve_plan(mid, c)
                 continue
-            if self._is_echo(c, text, assistant_said, [*earlier, *waiting]):
+            if self._is_echo(c, text, "", [*earlier, *waiting]):
                 continue
             source, who = origin, author
-            quote = _norm(str(c.get("quote") or c.get("value"))) if isinstance(c, dict) else ""
-            if assistant_said and quote in _norm(assistant_said) and quote not in _norm(text):
-                source, who = "assistant", "the assistant"
             fid = self._gate_and_store(mid, c, source, default_noise, who)
             if fid:
                 ids[index] = (fid, c)
@@ -704,20 +745,30 @@ class MemorySystem:
         return not (quote and f" {quote} " in said) and not set(value.split()) <= set(said.split())
 
     def _llm_extract(self, mid, text, context_hint, extra=""):
+        if self._calls >= 2:
+            self._log(mid, "extract", "skipped", "both model calls for this message are used")
+            return []
         content = text[:18000]
-        if context_hint:
-            content = f"({context_hint})\n{content}"
         # Two calls share the 10,000-token message budget.
         while _estimate_tokens(content) > 3500:
             content = content[: int(len(content) * 0.9)]
-        self._calls += 1
+        extra = extra[:4500]
+        while _estimate_tokens(extra) > 1100:
+            extra = extra[: int(len(extra) * 0.85)]
         today = self._today()
         coming = ", ".join(f"{today + timedelta(days=i):%a %Y-%m-%d}" for i in range(1, 11))
-        content = f"Today: {today:%A %Y-%m-%d}\nComing days: {coming}\n{content}{extra[:4500]}"
-        out = _llm_json(
-            [{"role": "system", "content": _EXTRACT_SYSTEM}, {"role": "user", "content": content}],
-            max_tokens=2000,
-        )
+        hint = f"({context_hint})\n" if context_hint else ""
+        content = f"Today: {today:%A %Y-%m-%d}\nComing days: {coming}\n{hint}{content}{extra}"
+        # a first-person statement that yields nothing gets one second look
+        personal = context_hint is None and re.search(r"\b(my|i|i'm|i've|watched|started|finished|skipped|bought|moved|joined)\b", text, re.I)
+        out = None
+        while (out is None or (out == [] and personal)) and self._calls < 2:
+            retry = ("\n\nList every personal detail the MESSAGE states (numbers, codes, places, people, "
+                     "routines, progress).") if out == [] else ""
+            self._calls += 1
+            out = _llm_json(
+                [{"role": "system", "content": _EXTRACT_SYSTEM}, {"role": "user", "content": content + retry}],
+                max_tokens=3000)
         if out is None:
             self._log(mid, "extract", "error", "llm extraction failed or unparsable")
             return []
@@ -742,6 +793,9 @@ class MemorySystem:
             return
 
         quote = str(c.get("quote") or value)[:300]
+        if self._matches(f"{subject} {value} {quote}"):
+            self._log(mid, "forget", "blocked", _REMOVED)
+            return
         kind = c.get("kind") if c.get("kind") in ("stated", "inferred") else "stated"
         category = c.get("category") if c.get("category") in CATEGORIES else "other"
         durable = bool(c.get("durable", True))
@@ -958,6 +1012,7 @@ class MemorySystem:
             "SELECT * FROM facts WHERE valid_to IS NULL AND status!='claim' AND low=0 ORDER BY id DESC").fetchall()
         if not rows:
             return
+        rows = sorted(rows, key=lambda r: r["status"] != "needs_check")
         listing = self._listing(rows, 13000)
         flagged = [r["id"] for r in rows if r["status"] == "needs_check"]
         self._calls += 1
@@ -1024,7 +1079,11 @@ class MemorySystem:
         """True if the turn was a forget request (done or still pending), False if it was not."""
         with open(_TODO_PATH, "w", encoding="utf-8") as f:
             f.write(f"# Pending erase\n- [ ] {text}\n")
-        rows = self._most_similar(self._all_facts(), focus or text)
+        # facts naming words of the request come first, so a large memory cannot hide them
+        wanted = _keywords(focus or text) - {"forget", "please", "everything", "about", "delete", "remove"}
+        rows = sorted(self._most_similar(self._all_facts(), focus or text),
+                      key=lambda r: not wanted & _keywords(f"{r['subject']} {r['value']} {r['quote']}"))
+        self._calls += 1
         plan = _llm_json(
             [{"role": "system", "content": _FORGET_PLAN_SYSTEM},
              {"role": "user", "content": f"Message: {text[:1000]}\nFacts:\n{self._listing(rows, 18000)}"}],
@@ -1047,6 +1106,7 @@ class MemorySystem:
 
         for change in plan.get("rewrite") or []:
             fid = change.get("id") if isinstance(change, dict) else None
+            fid = int(fid) if str(fid).isdigit() else None
             if fid not in by_id or fid in delete:
                 continue
             new = {k: str(change.get(k) or "") for k in ("subject", "predicate", "value", "quote")}
@@ -1058,11 +1118,15 @@ class MemorySystem:
                 "UPDATE facts SET subject=?, predicate=?, value=?, quote=?, author=NULL, embedding=? "
                 "WHERE id=?",
                 (new["subject"], new["predicate"], new["value"], new["quote"], emb.tobytes(), fid))
+            self._sources_changed(mid, {fid})  # a summary may still name what was removed
         self._erase(delete)
 
         # Audit 1 (no LLM): nothing may still contain an identifying term.
         if terms:
-            pattern = re.compile(r"\b(" + "|".join(map(re.escape, terms)) + r")", re.IGNORECASE)
+            pattern = re.compile(r"\b(" + "|".join(map(re.escape, terms)) + r")(?:'s|s)?\b", re.IGNORECASE)
+            for row in self.db.execute("SELECT id, text FROM summaries").fetchall():
+                if pattern.search(row["text"] or ""):
+                    self.db.execute("DELETE FROM summaries WHERE id=?", (row["id"],))
             leftovers = {
                 r["id"] for r in self._all_facts()
                 if pattern.search(" ".join(str(r[k] or "") for k in
@@ -1072,9 +1136,14 @@ class MemorySystem:
                 leftovers &= allowed
             self._erase(leftovers)
             delete |= leftovers
+        # anything new said alongside the request is kept (no extra model call)
+        for c in plan.get("facts") or []:
+            if isinstance(c, dict) and not self._matches(" ".join(str(v) for v in c.values())):
+                self._gate_and_store(mid, c, "user_typed", False)
         # Audit 2: indirect hints among the facts closest to what was erased.
         remaining = self._most_similar(self._all_facts(), erased_text)
         if remaining:
+            self._calls += 1
             flagged = _llm_json(
                 [{"role": "system", "content": _FORGET_AUDIT_SYSTEM},
                  {"role": "user", "content": f"Erased: {erased_text[:1500]}\nRemaining:\n"
@@ -1177,10 +1246,13 @@ class MemorySystem:
         ranked = self._rank(question)
         open_items = (self._open_items([r for r, _ in ranked])
                       if _TODO_QUESTION_RE.search(question) else [])
+        # allergy and health facts join food and health questions, and nothing else
+        safety = [r for r, _ in ranked if r["category"] == "health" and not r["valid_to"]
+                  and r["status"] == "active"][:4] if _FOOD_HEALTH_RE.search(question) else []
         closest = self._most_similar([r for r, _ in ranked], question)[:1]
         # a low-importance closest match skips the cut-off: the answering model judges it
         judge = closest[0]["id"] if closest and closest[0]["low"] else None
-        if (ranked and judge is None and not open_items
+        if (ranked and judge is None and not open_items and not safety
                 and not self._has_strong_match(question, [r for r, _ in ranked])):
             return {"answer": "I don't know: nothing I remember clearly relates to this.",
                     "evidence": [], "trace": [{"note": "only weak matches, rejected"}]}
@@ -1209,6 +1281,11 @@ class MemorySystem:
             picked.append(r)
             trace.append({"id": r["id"], "note": "open item"})
 
+        for r in [*safety, *filter(None, [self._calendar_change(p) for p in picked])]:
+            if r["id"] not in {p["id"] for p in picked}:
+                picked.append(r)
+                trace.append({"id": r["id"], "note": "safety or calendar"})
+
         if not picked:
             return {"answer": "I don't know.", "evidence": [], "trace": [{"note": "nothing matched"}]}
 
@@ -1224,13 +1301,21 @@ class MemorySystem:
             context += "\nSummaries:\n" + "\n".join(f"- {s}" for s in summaries)
         self.db.executemany("UPDATE facts SET asked=1 WHERE id=?", [(r["id"],) for r in due])
         self.db.commit()
-        user_prompt = f"{self._clock()}\nFacts:\n{context}\n\nQuestion: {question}"
+        asked = question
+        while _estimate_tokens(asked) > 700:
+            asked = asked[: int(len(asked) * 0.85)]
+        user_prompt = f"{self._clock()}\nFacts:\n{context}\n\nQuestion: {asked}"
+        lines = context.split("\n")
+        while len(lines) > 1 and _estimate_tokens([_ANSWER_SYSTEM, user_prompt]) > 3800:
+            lines.pop()
+            context = "\n".join(lines)
+            user_prompt = f"{self._clock()}\nFacts:\n{context}\n\nQuestion: {asked}"
         reply = llm(
             [{"role": "system", "content": _ANSWER_SYSTEM}, {"role": "user", "content": user_prompt}],
             max_tokens=350, temperature=0.0,
         ).strip()
 
-        if not reply:
+        if not reply or self._matches(reply):
             return {"answer": "I don't know.", "evidence": [], "trace": trace}
 
         evidence = [{"message_id": r["source_message_id"], "text": (r["quote"] or r["value"] or "")[:300]} for r in picked]
@@ -1259,6 +1344,20 @@ class MemorySystem:
                 items.append(r)
         return items
 
+    def _calendar_change(self, r):
+        """The app record that since moved or cancelled the day a chat fact mentions, if any."""
+        if r["origin"] == "structured" or r["valid_to"] or r["category"] not in ("plan", "health"):
+            return None
+        words = _keywords(f"{r['predicate']} {r['value']}".replace("_", " "))
+        for now in self.db.execute(
+                "SELECT * FROM facts WHERE subject LIKE 'event:%' AND valid_to IS NULL AND supersedes IS NOT NULL"):
+            old = self.db.execute("SELECT value FROM facts WHERE id=?", (now["supersedes"],)).fetchone()
+            day = re.search(r"\d{4}-\d{2}-\d{2}", old["value"] or "") if old else None
+            if (day and day.group() in (r["value"] or "") and now["value"] != old["value"]
+                    and words & {w for w in _keywords(now["quote"]) if len(w) > 2}):
+                return now
+        return None
+
     def _without_unasked_low(self, question, ranked, keep=None):
         if not any(r["low"] for r, _ in ranked):
             return ranked
@@ -1277,6 +1376,11 @@ class MemorySystem:
         if r["review_on"] and not r["valid_to"] and r["review_on"] < self._today().isoformat():
             status += (" [date passed, already asked: still unconfirmed]" if r["asked"] else
                        " [date passed: ask the user once whether it is done or still open, and if open, when]")
+        changed = self._calendar_change(r)
+        if changed:
+            status += (f" [the calendar changed after this: {changed['quote']} is now "
+                       f"{changed['value'][:120]}{' (cancelled)' if changed['status'] == 'cancelled' else ''}"
+                       " - use the calendar and say it changed]")
         if r["supersedes"] and not r["valid_to"]:
             old = self.db.execute("SELECT value FROM facts WHERE id=?", (r["supersedes"],)).fetchone()
             if old and old["value"] != r["value"]:
@@ -1342,20 +1446,28 @@ class MemorySystem:
         return "\n".join(lines)
 
     def _quiet_rules(self):
-        """(minute of day it starts, rule text) for each current do-not-contact preference."""
+        """(start minute, end minute, rule text) for each current do-not-contact preference."""
         rules = []
         for r in self.db.execute("SELECT * FROM facts WHERE valid_to IS NULL AND origin!='pasted'"):
             text = f"{r['subject']} {r['predicate']} {r['value']} {r['quote']}".replace("_", " ")
-            found = _QUIET_TIME_RE.search(text)
-            if not (found and _CONTACT_RE.search(text) and _FORBID_RE.search(text)):
+            if not (_CONTACT_RE.search(text) and _FORBID_RE.search(text)):
                 continue
-            hour = int(found.group(1) or found.group(4))
-            minute = int(found.group(2) or found.group(5) or 0)
-            half = (found.group(3) or "").lower()
-            if half:
+            found = _QUIET_TIME_RE.search(text)
+            if not found:
+                if _LATE_RE.search(text):
+                    rules.append((21 * 60, _QUIET_ENDS, text.lower()))
+                continue
+            word, raw = found.group(1).lower(), found.group(2).lower()
+            hour = _HOUR_WORDS.get(raw) or int(raw)
+            minute = int(found.group(3) or 0)
+            half = (found.group(4) or "").lower()
+            if half.startswith(("a", "p")):
                 hour = hour % 12 + (12 if half.startswith("p") else 0)
+            elif word != "before" and 5 <= hour <= 11:
+                hour += 12  # "after 9" means the evening
             if hour < 24 and minute < 60:
-                rules.append((hour * 60 + minute, text.lower()))
+                at = hour * 60 + minute
+                rules.append((0, at, text.lower()) if word == "before" else (at, _QUIET_ENDS, text.lower()))
         return rules
 
     def _quiet_hours(self, tool, args, request, tools_url):
@@ -1385,31 +1497,30 @@ class MemorySystem:
             return when.hour * 60 + when.minute
 
         now, later = minute_of(self.now), minute_of(args.get("send_at"))
-        for start, text in rules:
+        for start, end, text in rules:
             who = [n for n in names if re.search(rf"\b{n}\b", text)]
             if not who and not (names and re.search(r"\b(anyone|anybody|people|everyone)\b", text)):
                 continue
 
             def quiet(minute):
-                return minute is not None and (minute >= start or minute < _QUIET_ENDS)
+                if minute is None:
+                    return False
+                return start <= minute < end if start < end else minute >= start or minute < end
 
             # scheduling during quiet hours needs the user to have asked for it
             asked = tool == "slack_schedule_message" and re.search(r"schedul", request, re.IGNORECASE)
             if (quiet(later) if tool == "slack_schedule_message" else False) or (quiet(now) and not asked):
                 name = (who[0] if who else sorted(names)[0]).title()
-                return f"{name} should not be messaged after {start // 60:02d}:{start % 60:02d}"
+                limit = f"before {end // 60:02d}:{end % 60:02d}" if start == 0 else f"after {start // 60:02d}:{start % 60:02d}"
+                return f"{name} should not be messaged {limit}"
         return None
 
     def _quiet_request(self, request, tools_url):
-        """Why a message this job asks for may not go out now, or None."""
-        if not re.search(r"\b(tell|message|let|send|ping|text|email|dm|inform)\b", request, re.IGNORECASE):
-            return None
-        verbs = {"Let", "Tell", "Send", "Message", "Please", "Can", "Ask", "Email", "Ping", "Inform", "The"}
-        for name in re.findall(r"\b[A-Z][a-z]{2,}\b", request):
-            if name not in verbs:
-                why = self._quiet_hours("slack_send_message", {"to": name}, "", tools_url)
-                if why:
-                    return why
+        """Why a message this job asks to send TO someone may not go out now, or None."""
+        for found in _RECIPIENT_RE.finditer(request):
+            why = self._quiet_hours("slack_send_message", {"to": found.group(1)}, "", tools_url)
+            if why:
+                return why
         return None
 
     def _morning_reminder(self, request, tools_url, writes, trace):
@@ -1462,9 +1573,9 @@ class MemorySystem:
 
     def _act(self, request, tools_url, trace):
         apps = ["calendar", "contacts", "slack", "reminders"]
-        for app, pattern in (("email", r"e-?mail|mail|reply|thread|inbox|invoice|send"),
-                             ("tasks", r"ticket|task|bug|status|assign|[A-Z]{2,}-\d+"),
-                             ("docs", r"doc|comment|page|spec|note")):
+        for app, pattern in (("email", r"e-?mail|mail|reply|thread|inbox|invoice|send|answer|respond|wrote|write"),
+                             ("tasks", r"ticket|task|bug|status|assign|issue|jira|mark .{0,30}done|[A-Z]{2,}-\d+"),
+                             ("docs", r"doc|comment|page|spec|note|rfc|remark")):
             if re.search(pattern, request, re.IGNORECASE):
                 apps.append(app)
         tools = _http_json(f"{tools_url}?apps={','.join(apps)}")
