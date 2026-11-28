@@ -90,6 +90,11 @@ Log of decisions. **Owner** records who actually made each one:
 | S60 | Apply the other session's improvements | do the needful | user |
 | S61 | Enforce the quiet-hours rule (S20) in code | an instruction to the model alone was not reliable | user |
 | S62 | To-do questions always include open plans and to-dos, even if they rank low | answer from every possible match; the cost is fine | user |
+| S63 | Late-night message: still ask about scheduling, and also set a morning reminder for me with the draft (revises S20) | nothing goes to the other person unasked | chosen |
+| S64 | Travel-day meeting: when I leave the time to the agent, book well before travel and say which and why; otherwise ask (revises S21) | I delegated the choice | chosen |
+| S65 | News: when I name the person, send only low-risk items (plans, shows, work progress), never health, money, relationships, job search or forgotten topics, and say what was sent (revises S23) | useful without private leaks | chosen |
+| S66 | Only a fixed list of single-answer facts replace earlier ones (home, job, manager, relationship, deadline, times of the same event); everything else is kept side by side | predictable and keeps valid facts | chosen |
+| S67 | Approved A35, A36, A37 and A38 | reviewed | user |
 
 ## Set by the assistant, awaiting my review
 
@@ -119,6 +124,10 @@ Log of decisions. **Owner** records who actually made each one:
 | A23 | Timer ends on the stated date, else Sunday of that week; derived links only within one message; summaries use the message clock and skip a message that already used 2 calls |
 | A24 | The UI rejects other hosts (forget behaviour now set by S46) |
 | A28 | "Important" means health, work, plans and location; where my own value exists, a newer report is shown beside it for confirmation |
+| A38 | Job safeguards: a change only counts if a tool made it; a false claim is retried once; one lookup tool may be used at most 6 times per job; the last affordable call reports instead of reading |
+| A37 | A participant's cancellation settles a plan; a colleague's newer value is stated as current then flagged; only my own one-off items can be low importance |
+| A35 | To apply S66, "progress", "status", "routine" and what is being watched or read also count as the same thing; recall shows what a current fact replaced |
+| A36 | S65 is also enforced in code with a private-topic word list; S63 creates the reminder in code if the agent did not, and the reply still says "No, not done" |
 | A34 | Answers never give another person's fact to the user (your attribution rule, now stated to the answering model) |
 | A33 | Bug fixes within the existing design: app records keep one live row with history (cancellations of unseen meetings are recorded, titles survive updates, record text is checked for instructions and forgotten words); copied-back facts are dropped; relative dates get calendar dates and recall shows when each fact was said; cut-off model replies keep their whole items; "don't forget" is not an erase request; softer instruction wording is blocked only in content that is not the user's own |
 | A32 | To-do questions and to-do facts are recognised by word patterns; at most 10 extra items, within a 9,000-character fact budget; past calendar entries are left out |
